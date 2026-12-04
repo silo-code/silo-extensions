@@ -37,6 +37,18 @@ interface Marquee {
   height: number;
 }
 
+// `WebFrame.onNewWindow` — a `target="_blank"` / `window.open` request the
+// embedded page made and the host suppressed — ships in a newer SDK than the
+// one this extension depends on (see "published-SDK lag" in the Silo repo's
+// docs/silo-extensions-repo.md). Forward-declared here until the dependency
+// can be bumped; optional so an older host, where the member simply isn't
+// there, degrades to today's behavior instead of throwing.
+type NewWindowCapableFrame = WebFrame & {
+  onNewWindow?: (
+    listener: (e: { url: string }) => void,
+  ) => { dispose(): void };
+};
+
 // The browser DOM has no canGoBack/canGoForward query, and a freshly (re)created
 // iframe — after a workspace switch or app restart — has no real session
 // history to fall back on anyway. So this is the source of truth for both
@@ -351,6 +363,27 @@ export function LocalWebViewerPanel({ api, params, ctx }: Props) {
       ctx.log.warn(`Embedding blocked for ${blockedUrl}`);
     });
 
+    // A `target="_blank"` link (or `window.open`) is the page asking for a
+    // new tab. The panel has no second browsing context to give it, and the
+    // standard signal already says what the user wants: open it outside the
+    // app. Same-window links are untouched — they keep navigating in the
+    // panel via onNavigate above.
+    const newWindowSub = (frame as NewWindowCapableFrame).onNewWindow?.(
+      ({ url }) => {
+        let protocol: string;
+        try {
+          protocol = new URL(url).protocol;
+        } catch {
+          return;
+        }
+        // Only web URLs. Anything else (mailto:, custom app schemes) is left
+        // alone rather than handed to the OS from an embedded page.
+        if (protocol !== "http:" && protocol !== "https:") return;
+        ctx.log.info(`Opening externally: ${url}`);
+        void ctx.ui.openExternal(url);
+      },
+    );
+
     // Restore: a freshly (re)created iframe has no browser history of its
     // own, so bringing back a persisted session is a real navigation, not a
     // "back" move — goToIndex to the already-restored current position.
@@ -363,6 +396,7 @@ export function LocalWebViewerPanel({ api, params, ctx }: Props) {
       if (titleTimeoutRef.current !== null) clearTimeout(titleTimeoutRef.current);
       navSub.dispose();
       blockedSub.dispose();
+      newWindowSub?.dispose();
       frame.dispose();
       frameRef.current = null;
     };
