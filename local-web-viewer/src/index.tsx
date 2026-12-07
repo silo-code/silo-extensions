@@ -395,13 +395,17 @@ export const extension: Extension = {
       id: "silo.local-web-viewer.openLink",
       label: "Local Web Viewer: Open Link",
       run: (...args) => {
-        const target = args[0] as MenuContext["terminal/link"];
+        const target = args[0] as MenuContext["link"];
         ctx.layout.openPanel("local-web-viewer", { url: target.text });
       },
     });
 
     ctx.registerContextMenuItem({
-      surface: "terminal/link",
+      // "link", not the deprecated "terminal/link" — this fires for a link
+      // anywhere it is rendered (a terminal, the Chat transcript), which is
+      // the whole point of one registration. `target.source` says where it
+      // came from; nothing here needs it, only the URL.
+      surface: "link",
       command: "silo.local-web-viewer.openLink",
       label: "Open in Local Web Viewer",
       icon: <Globe size={14} weight="regular" />,
