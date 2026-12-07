@@ -83,7 +83,7 @@ jobs:
             "github-actions:false"
             "github-issues:true"
             "github-prs:true"
-            "local-web-viewer:false"
+            "local-web-viewer:true"
             "skills-manager:true"
             "system-monitor:true"
             "tasks:true"

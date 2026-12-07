@@ -13,6 +13,12 @@ import {
 } from "@phosphor-icons/react";
 import { normalizeUrl, tabTitleFromUrl, isLocalUrl, parseTitleFromHtml } from "./local-web-viewer-model";
 import { AnnotationModal } from "./AnnotationModal";
+import {
+  chooseChatProfile,
+  isActionUrl,
+  parsePageAction,
+  type ChatAction,
+} from "./page-actions";
 
 interface LocalWebViewerParams {
   /** Full navigation stack, oldest first. Source of truth for back/forward — see HistoryState. */
@@ -54,6 +60,84 @@ function initialHistoryState(params: LocalWebViewerParams | undefined): HistoryS
   }
   if (params?.url) return { entries: [params.url], index: 0 };
   return { entries: [], index: -1 };
+}
+
+/**
+ * The dock panel kind that renders a Chat session.
+ *
+ * Hardcoded, and it shouldn't have to be. The host resolves this properly —
+ * a kind claims the job by declaring `DockPanelKind.chatProfileHost`, and
+ * `resolveChatProfileHost()` finds it — but that resolution is internal to
+ * the extension host, so an extension outside the bundle has no way to ask
+ * "which panel opens a Chat profile?" and must name one. If the user
+ * disables this panel in favour of another Chat panel, the action below
+ * stops working with no good diagnostic.
+ *
+ * The fix belongs in the SDK, not here: a `ctx.agents.profiles.openChat()`
+ * that resolves the host and seeds the composer would make this constant —
+ * and the `draft` param below — unnecessary.
+ */
+const CHAT_PANEL_KIND = "silo.agents-chat-panel";
+
+/**
+ * Open a Chat panel for a page-authored action: pick the profile (asking
+ * when there is a real choice), then open a tab with the prompt already in
+ * the composer.
+ *
+ * `draft` is the Chat panel's own param for an unsent composer draft — it
+ * exists so a restart doesn't lose your typing, and seeding it from outside
+ * is leaning on another extension's internals. It works, and it is the whole
+ * reason this prototype can exist without an SDK change, but it is coupling
+ * worth paying off (see {@link CHAT_PANEL_KIND}).
+ */
+async function runChatAction(
+  ctx: ExtensionContext,
+  action: ChatAction,
+  /** The frame the click came from. Anchors the profile menu: the click
+   *  happened inside a cross-origin iframe, so the host never saw the
+   *  pointer move and a cursor-positioned menu would open at a stale
+   *  point somewhere else in the window. */
+  anchor: HTMLElement | null,
+): Promise<void> {
+  const choice = chooseChatProfile(ctx.agents.profiles.list(), action.profile);
+
+  if (choice.outcome === "none") {
+    ctx.ui.notify(
+      "warn",
+      "No Chat agent profile is set up — add one under Settings → Agents.",
+    );
+    return;
+  }
+
+  let profileId: string;
+  if (choice.outcome === "use") {
+    profileId = choice.profile.id;
+  } else {
+    // `showMenu` resolves when the menu closes, not with a selection, so the
+    // pick is captured by the rows' own `run` handlers.
+    let picked: string | undefined;
+    await ctx.ui.showMenu({
+      items: choice.candidates.map((p) => ({
+        label: p.label,
+        run: () => {
+          picked = p.id;
+        },
+      })),
+      anchor,
+    });
+    if (!picked) return; // dismissed
+    profileId = picked;
+  }
+
+  // No `cwd`: the Chat panel falls back to the workspace's primary folder,
+  // which is the right answer here. The page has no opinion about which root
+  // of a multi-root workspace the agent should run in, so inventing one
+  // would be worse than letting the panel decide.
+  ctx.layout.openPanel(CHAT_PANEL_KIND, {
+    profileId,
+    title: action.label,
+    draft: action.prompt,
+  });
 }
 
 function blobToDataUrl(blob: Blob): Promise<string> {
@@ -356,7 +440,24 @@ export function LocalWebViewerPanel({ api, params, ctx }: Props) {
     // standard signal already says what the user wants: open it outside the
     // app. Same-window links are untouched — they keep navigating in the
     // panel via onNavigate above.
+    //
+    // It is also the only channel a page has for talking *back* to the
+    // viewer, so a `silo:` URL arriving here is an action request rather
+    // than a link — see page-actions.ts.
     const newWindowSub = frame.onNewWindow(({ url }) => {
+      if (isActionUrl(url)) {
+        const action = parsePageAction(url);
+        if (!action) {
+          // Addressed to us but unreadable — almost always a page-authoring
+          // mistake (missing `prompt`, or `silo:chat` for `silo://chat`).
+          // Silence here would look like a dead button.
+          ctx.log.warn(`Ignoring malformed action URL: ${url}`);
+          return;
+        }
+        void runChatAction(ctx, action, iframe);
+        return;
+      }
+
       let protocol: string;
       try {
         protocol = new URL(url).protocol;

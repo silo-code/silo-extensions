@@ -26,7 +26,7 @@ jobs:
       - run: npm run build
 
   local-web-viewer:
-    name: local-web-viewer — typecheck & build
+    name: local-web-viewer — typecheck, test & build
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -40,6 +40,7 @@ jobs:
           cache-dependency-path: local-web-viewer/package-lock.json
       - run: npm ci
       - run: npx tsc --noEmit
+      - run: npm test
       - run: npm run build
 
   system-monitor:
