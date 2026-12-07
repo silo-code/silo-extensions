@@ -18,7 +18,7 @@
  * testing, and neither needs a mounted panel.
  */
 
-import type { AgentProfileSummary } from "@silo-code/sdk";
+import type { AgentProfileSummary, DockPanelRecord } from "@silo-code/sdk";
 
 /** The scheme a page uses to address the viewer. Never registered with the
  *  OS — it only ever exists inside the frame, and is intercepted before it
@@ -174,4 +174,105 @@ export function chooseChatProfile(
     return { outcome: "use", profile: candidates[0]! };
   }
   return { outcome: "ask", candidates };
+}
+
+/**
+ * The one chat tab this viewer can send follow-up items into — the "board
+ * chat".
+ *
+ * Why there is only one: the sole way to put text into an *already open*
+ * panel is `ctx.layout.openPanel(kind, params, { singleton: true })`, which
+ * shallow-merges params into the panel whose id equals the kind id. That id
+ * is fixed, so exactly one chat tab per kind is addressable. Tabs opened
+ * without `singleton` get a generated id the host never hands back, which
+ * makes them unreachable afterwards — fine for a one-off conversation,
+ * useless as a running thread.
+ *
+ * The menu names this chat's agent rather than saying "current chat", so
+ * picking a different agent for a one-off later never leaves the user
+ * guessing where a follow-up would land.
+ */
+export interface BoardChat {
+  /** The live dock panel id — equal to the chat kind id, since it is the singleton. */
+  readonly panelId: string;
+  /** The profile it was opened on, when the panel recorded one. */
+  readonly profileId?: string;
+  /** The agent's own name, for the menu row. Falls back when it can't be resolved. */
+  readonly agentLabel: string;
+}
+
+/**
+ * Find the board chat among a workspace's recorded panels, or `null` when
+ * this viewer has not opened one yet (or the user has since closed it).
+ *
+ * Matches on `panelId === chatKindId`, which is precisely what "the
+ * singleton instance of this kind" means. Enumerating `Workspace.panels` and
+ * reading `panelId` is the supported bridge from listing panels to acting on
+ * one — the id is never composed by hand, because its format is host-owned.
+ */
+export function findBoardChat(
+  panels: readonly DockPanelRecord[],
+  chatKindId: string,
+  profiles: readonly AgentProfileSummary[],
+): BoardChat | null {
+  const record = panels.find(
+    (p) => p.kindId === chatKindId && p.panelId === chatKindId,
+  );
+  if (!record) return null;
+  const profileId = (record.state as { profileId?: string } | undefined)
+    ?.profileId;
+  const label = profiles.find((p) => p.id === profileId)?.label;
+  return {
+    panelId: record.panelId,
+    ...(profileId ? { profileId } : {}),
+    // A profile the user has since deleted or renamed still has a live tab;
+    // naming it "the open chat" beats naming an id nobody recognises.
+    agentLabel: label ?? "the open chat",
+  };
+}
+
+/** Where a chat action should land. */
+export type ChatTarget =
+  /** Start a conversation on this profile. */
+  | { readonly kind: "new"; readonly profileId: string }
+  /** Append to the board chat that is already running. */
+  | { readonly kind: "reuse" };
+
+/**
+ * The rows the picker should offer, in order, for one click.
+ *
+ * Returns `null` when there is nothing to offer — no Chat profile exists, so
+ * the caller tells the user rather than opening an empty menu.
+ *
+ * With a board chat open the picker is always shown, even when the user has
+ * only one profile: the choice is no longer *which agent* but *this thread or
+ * a new one*, and that question is real whatever the profile count.
+ */
+export function chatMenuRows(
+  profiles: readonly AgentProfileSummary[],
+  board: BoardChat | null,
+  hint?: string,
+): readonly { readonly label: string; readonly target: ChatTarget }[] | null {
+  const choice = chooseChatProfile(profiles, hint);
+  if (choice.outcome === "none") return null;
+
+  const candidates =
+    choice.outcome === "use" ? [choice.profile] : choice.candidates;
+
+  // No thread to join: the existing behaviour, unchanged — one profile goes
+  // straight through without a menu, several ask which.
+  if (!board) {
+    return candidates.map((p) => ({
+      label: p.label,
+      target: { kind: "new", profileId: p.id } as const,
+    }));
+  }
+
+  return [
+    { label: `Add to ${board.agentLabel}`, target: { kind: "reuse" } as const },
+    ...candidates.map((p) => ({
+      label: `New chat — ${p.label}`,
+      target: { kind: "new", profileId: p.id } as const,
+    })),
+  ];
 }

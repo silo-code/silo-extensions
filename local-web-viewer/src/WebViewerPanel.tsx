@@ -14,10 +14,12 @@ import {
 import { normalizeUrl, tabTitleFromUrl, isLocalUrl, parseTitleFromHtml } from "./local-web-viewer-model";
 import { AnnotationModal } from "./AnnotationModal";
 import {
-  chooseChatProfile,
+  chatMenuRows,
+  findBoardChat,
   isActionUrl,
   parsePageAction,
   type ChatAction,
+  type ChatTarget,
 } from "./page-actions";
 
 interface LocalWebViewerParams {
@@ -118,13 +120,21 @@ function menuOrigin(
 async function runChatAction(
   ctx: ExtensionContext,
   action: ChatAction,
+  /** This panel's own workspace — never "whichever is active". A background
+   *  viewer's badge must resolve the board chat in the workspace it lives in. */
+  workspaceId: string,
   /** The frame the click came from — the origin for the profile menu. See
    *  {@link ChatAction.at} for why the host can't work this out itself. */
   frame: HTMLIFrameElement | null,
 ): Promise<void> {
-  const choice = chooseChatProfile(ctx.agents.profiles.list(), action.profile);
+  const profiles = ctx.agents.profiles.list();
+  const panels =
+    ctx.workspaces.getState().all.find((w) => w.id === workspaceId)?.panels ??
+    [];
+  const board = findBoardChat(panels, CHAT_PANEL_KIND, profiles);
+  const rows = chatMenuRows(profiles, board, action.profile);
 
-  if (choice.outcome === "none") {
+  if (!rows) {
     ctx.ui.notify(
       "warn",
       "No Chat agent profile is set up — add one under Settings → Agents.",
@@ -132,20 +142,20 @@ async function runChatAction(
     return;
   }
 
-  let profileId: string;
-  if (choice.outcome === "use") {
-    profileId = choice.profile.id;
+  let target: ChatTarget | undefined;
+  if (rows.length === 1 && rows[0]!.target.kind === "new") {
+    // One profile and no thread to join — nothing to ask about.
+    target = rows[0]!.target;
   } else {
     // `showMenu` resolves when the menu closes, not with a selection, so the
     // pick is captured by the rows' own `run` handlers. Safe ordering: the
     // host closes the menu and *then* calls `run` synchronously, while this
-    // `await` resumes a microtask later — so `picked` is already set.
-    let picked: string | undefined;
+    // `await` resumes a microtask later — so `target` is already set.
     await ctx.ui.showMenu({
-      items: choice.candidates.map((p) => ({
-        label: p.label,
+      items: rows.map((r) => ({
+        label: r.label,
         run: () => {
-          picked = p.id;
+          target = r.target;
         },
       })),
       // Frame coordinates are relative to the embedded document; the menu
@@ -155,19 +165,43 @@ async function runChatAction(
       // opened in the bottom corner, nowhere near the button.
       ...menuOrigin(frame, action.at),
     });
-    if (!picked) return; // dismissed
-    profileId = picked;
+    if (!target) return; // dismissed
+  }
+
+  if (target.kind === "reuse") {
+    // Params are shallow-merged into the open singleton; the Chat panel
+    // appends an incoming draft below whatever the composer already holds
+    // rather than replacing it. Deliberately no `profileId` or `title`:
+    // re-asserting them on a live tab would be inert at best and is not
+    // this action's business — it is adding to a conversation, not
+    // reconfiguring one.
+    ctx.layout.openPanel(
+      CHAT_PANEL_KIND,
+      { draft: action.prompt },
+      { singleton: true },
+    );
+    return;
   }
 
   // No `cwd`: the Chat panel falls back to the workspace's primary folder,
   // which is the right answer here. The page has no opinion about which root
   // of a multi-root workspace the agent should run in, so inventing one
   // would be worse than letting the panel decide.
-  ctx.layout.openPanel(CHAT_PANEL_KIND, {
-    profileId,
+  const params = {
+    profileId: target.profileId,
     title: action.label,
     draft: action.prompt,
-  });
+  };
+
+  // The first chat opens as the **singleton**, which is what makes it
+  // addressable later — "Add to …" has nothing to target otherwise. Once one
+  // exists, picking an agent means "a separate conversation", so those open
+  // as ordinary tabs and the board chat stays where it is.
+  ctx.layout.openPanel(
+    CHAT_PANEL_KIND,
+    params,
+    board ? undefined : { singleton: true },
+  );
 }
 
 function blobToDataUrl(blob: Blob): Promise<string> {
@@ -181,7 +215,7 @@ function blobToDataUrl(blob: Blob): Promise<string> {
 
 const DEFAULT_TITLE = "Web View";
 
-export function LocalWebViewerPanel({ api, params, ctx }: Props) {
+export function LocalWebViewerPanel({ api, params, workspaceId, ctx }: Props) {
   const [historyState, setHistoryState] = useState<HistoryState>(() => initialHistoryState(params));
   const url = historyState.index >= 0 ? historyState.entries[historyState.index] : "";
   const canGoBack = historyState.index > 0;
@@ -484,7 +518,7 @@ export function LocalWebViewerPanel({ api, params, ctx }: Props) {
           ctx.log.warn(`Ignoring malformed action URL: ${url}`);
           return;
         }
-        void runChatAction(ctx, action, iframe);
+        void runChatAction(ctx, action, workspaceId, iframe);
         return;
       }
 
