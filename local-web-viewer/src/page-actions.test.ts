@@ -54,6 +54,33 @@ describe("parsePageAction", () => {
     });
   });
 
+  it("reads the click point when the page sends one", () => {
+    expect(parsePageAction("silo://chat?prompt=hi&x=412&y=168")?.at).toEqual({
+      x: 412,
+      y: 168,
+    });
+  });
+
+  it("omits the point when either coordinate is missing or unusable", () => {
+    // Half a point would place the menu confidently in the wrong spot;
+    // omitting it lets the panel fall back to the frame.
+    expect(parsePageAction("silo://chat?prompt=hi")?.at).toBeUndefined();
+    expect(parsePageAction("silo://chat?prompt=hi&x=412")?.at).toBeUndefined();
+    expect(
+      parsePageAction("silo://chat?prompt=hi&x=abc&y=168")?.at,
+    ).toBeUndefined();
+    expect(
+      parsePageAction("silo://chat?prompt=hi&x=-5&y=168")?.at,
+    ).toBeUndefined();
+  });
+
+  it("keeps a 0,0 point — the top-left corner is a real position", () => {
+    expect(parsePageAction("silo://chat?prompt=hi&x=0&y=0")?.at).toEqual({
+      x: 0,
+      y: 0,
+    });
+  });
+
   it("rejects a missing or blank prompt — there would be nothing to seed", () => {
     expect(parsePageAction("silo://chat?label=Deploy")).toBeNull();
     expect(parsePageAction("silo://chat?prompt=%20%20")).toBeNull();
