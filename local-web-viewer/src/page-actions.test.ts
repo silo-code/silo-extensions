@@ -1,6 +1,12 @@
 import { describe, expect, it } from "vitest";
-import type { AgentProfileSummary } from "@silo-code/sdk";
-import { chooseChatProfile, isActionUrl, parsePageAction } from "./page-actions";
+import type { AgentProfileSummary, DockPanelRecord } from "@silo-code/sdk";
+import {
+  chatMenuRows,
+  chooseChatProfile,
+  findBoardChat,
+  isActionUrl,
+  parsePageAction,
+} from "./page-actions";
 
 function profile(
   id: string,
@@ -139,5 +145,116 @@ describe("chooseChatProfile", () => {
       outcome: "use",
       profile: chatA,
     });
+  });
+});
+
+function panel(
+  panelId: string,
+  kindId: string,
+  state: Record<string, unknown> = {},
+): DockPanelRecord {
+  return {
+    id: "rec-" + panelId,
+    panelId,
+    kindId,
+    workspaceId: "ws1",
+    state,
+  } as DockPanelRecord;
+}
+
+const CHAT_KIND = "agents-chat-panel";
+
+describe("findBoardChat", () => {
+  const chatA = profile("a", "Claude Personal", "chat");
+
+  it("finds the singleton chat and names its agent", () => {
+    const panels = [panel(CHAT_KIND, CHAT_KIND, { profileId: "a" })];
+    expect(findBoardChat(panels, CHAT_KIND, [chatA])).toEqual({
+      panelId: CHAT_KIND,
+      profileId: "a",
+      agentLabel: "Claude Personal",
+    });
+  });
+
+  it("ignores ordinary chat tabs — only the singleton is addressable", () => {
+    // A tab opened without `singleton` gets a generated id the host never
+    // hands back, so no params can ever be pushed into it.
+    const panels = [panel(CHAT_KIND + ":uuid-1", CHAT_KIND, { profileId: "a" })];
+    expect(findBoardChat(panels, CHAT_KIND, [chatA])).toBeNull();
+  });
+
+  it("ignores a singleton of some other kind", () => {
+    expect(findBoardChat([panel("other", "other")], CHAT_KIND, [chatA])).toBeNull();
+  });
+
+  it("is null when nothing is open", () => {
+    expect(findBoardChat([], CHAT_KIND, [chatA])).toBeNull();
+  });
+
+  it("falls back to a readable name when the profile is gone", () => {
+    // The tab outlives a profile the user deleted; naming a raw id would be
+    // worse than saying nothing useful.
+    const panels = [panel(CHAT_KIND, CHAT_KIND, { profileId: "deleted" })];
+    expect(findBoardChat(panels, CHAT_KIND, [chatA])?.agentLabel).toBe(
+      "the open chat",
+    );
+    const noState = [panel(CHAT_KIND, CHAT_KIND)];
+    expect(findBoardChat(noState, CHAT_KIND, [chatA])?.agentLabel).toBe(
+      "the open chat",
+    );
+  });
+});
+
+describe("chatMenuRows", () => {
+  const chatA = profile("a", "Claude Personal", "chat");
+  const chatB = profile("b", "Codex CLI", "chat");
+  const term = profile("t", "Shell agent", "terminal");
+  const board = {
+    panelId: CHAT_KIND,
+    profileId: "a",
+    agentLabel: "Claude Personal",
+  } as const;
+
+  it("is null with no chat profile at all", () => {
+    expect(chatMenuRows([term], null)).toBeNull();
+    expect(chatMenuRows([], board)).toBeNull();
+  });
+
+  it("offers just the agents when no thread is open", () => {
+    expect(chatMenuRows([chatA, chatB, term], null)).toEqual([
+      { label: "Claude Personal", target: { kind: "new", profileId: "a" } },
+      { label: "Codex CLI", target: { kind: "new", profileId: "b" } },
+    ]);
+  });
+
+  it("collapses to a single row when there is one profile and no thread", () => {
+    // The caller takes this path without showing a menu at all.
+    expect(chatMenuRows([chatA, term], null)).toEqual([
+      { label: "Claude Personal", target: { kind: "new", profileId: "a" } },
+    ]);
+  });
+
+  it("puts a named reuse row first once a thread is open", () => {
+    // Named, not "current chat": after opening a one-off on another agent,
+    // an unnamed row would leave you guessing where a follow-up lands.
+    expect(chatMenuRows([chatA, chatB], board)).toEqual([
+      { label: "Add to Claude Personal", target: { kind: "reuse" } },
+      { label: "New chat — Claude Personal", target: { kind: "new", profileId: "a" } },
+      { label: "New chat — Codex CLI", target: { kind: "new", profileId: "b" } },
+    ]);
+  });
+
+  it("still asks with one profile once a thread is open", () => {
+    // The question is no longer which agent but this thread or a new one,
+    // and that is real whatever the profile count.
+    const rows = chatMenuRows([chatA], board);
+    expect(rows).toHaveLength(2);
+    expect(rows![0].target).toEqual({ kind: "reuse" });
+  });
+
+  it("honours a page's agent hint for the new-chat rows", () => {
+    expect(chatMenuRows([chatA, chatB], null, "codex cli")).toEqual([
+      { label: "Codex CLI", target: { kind: "new", profileId: "b" } },
+    ]);
   });
 });
