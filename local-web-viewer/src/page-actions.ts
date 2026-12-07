@@ -45,6 +45,17 @@ export interface ChatAction {
    * business knowing what agents this machine is set up with.
    */
   readonly profile?: string;
+  /**
+   * Where the click happened, in the frame's own CSS pixels — the page's
+   * `clientX`/`clientY`.
+   *
+   * The panel needs this because the click lands inside a cross-origin
+   * iframe: the host document never sees the pointer enter it, so its
+   * last-known cursor position is wherever the mouse was before, and a
+   * cursor-positioned menu opens somewhere unrelated. The frame is the only
+   * one who knows. Absent when the page doesn't send it.
+   */
+  readonly at?: { readonly x: number; readonly y: number };
 }
 
 /** Everything a page can ask the viewer to do. One member today; the union is
@@ -88,13 +99,35 @@ export function parsePageAction(url: string): PageAction | null {
 
   const label = parsed.searchParams.get("label")?.trim();
   const profile = parsed.searchParams.get("profile")?.trim();
+  const at = parsePoint(
+    parsed.searchParams.get("x"),
+    parsed.searchParams.get("y"),
+  );
 
   return {
     kind: "chat",
     label: label || "Chat",
     prompt,
     ...(profile ? { profile } : {}),
+    ...(at ? { at } : {}),
   };
+}
+
+/**
+ * Both coordinates, or neither. A half-supplied point is worse than none —
+ * it would place the menu confidently in the wrong spot, where falling back
+ * to the frame puts it somewhere defensible.
+ */
+function parsePoint(
+  rawX: string | null,
+  rawY: string | null,
+): { x: number; y: number } | undefined {
+  if (rawX === null || rawY === null) return undefined;
+  const x = Number(rawX);
+  const y = Number(rawY);
+  if (!Number.isFinite(x) || !Number.isFinite(y)) return undefined;
+  if (x < 0 || y < 0) return undefined;
+  return { x, y };
 }
 
 /**

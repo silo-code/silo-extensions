@@ -73,11 +73,19 @@ function initialHistoryState(params: LocalWebViewerParams | undefined): HistoryS
  * disables this panel in favour of another Chat panel, the action below
  * stops working with no good diagnostic.
  *
+ * This is the **dock panel kind** id, which is not the extension id — the
+ * extension is `silo.agents-chat-panel`, the kind it registers is plain
+ * `agents-chat-panel`. Getting that wrong is silent: `ctx.layout.openPanel`
+ * hands the id straight to the dock as a component name without checking
+ * that any kind claims it, so a wrong value opens a dead tab (or nothing)
+ * rather than throwing. Guessing from the extension id is the obvious
+ * mistake and there is nothing to catch it.
+ *
  * The fix belongs in the SDK, not here: a `ctx.agents.profiles.openChat()`
  * that resolves the host and seeds the composer would make this constant —
- * and the `draft` param below — unnecessary.
+ * and the `draft` param below — unnecessary. See Silo RFC 0069.
  */
-const CHAT_PANEL_KIND = "silo.agents-chat-panel";
+const CHAT_PANEL_KIND = "agents-chat-panel";
 
 /**
  * Open a Chat panel for a page-authored action: pick the profile (asking
@@ -90,14 +98,29 @@ const CHAT_PANEL_KIND = "silo.agents-chat-panel";
  * reason this prototype can exist without an SDK change, but it is coupling
  * worth paying off (see {@link CHAT_PANEL_KIND}).
  */
+/**
+ * Where to open the profile menu, as `showMenu` position options.
+ *
+ * Prefers the in-frame click point translated into the host viewport. With
+ * no point (an older page, or one that doesn't send coordinates) it falls
+ * back to anchoring the frame — imprecise, but on screen and predictable,
+ * which beats the host's stale cursor.
+ */
+function menuOrigin(
+  frame: HTMLIFrameElement | null,
+  at: ChatAction["at"],
+): { at: { x: number; y: number } } | { anchor: HTMLElement | null } {
+  if (!frame || !at) return { anchor: frame };
+  const rect = frame.getBoundingClientRect();
+  return { at: { x: rect.left + at.x, y: rect.top + at.y } };
+}
+
 async function runChatAction(
   ctx: ExtensionContext,
   action: ChatAction,
-  /** The frame the click came from. Anchors the profile menu: the click
-   *  happened inside a cross-origin iframe, so the host never saw the
-   *  pointer move and a cursor-positioned menu would open at a stale
-   *  point somewhere else in the window. */
-  anchor: HTMLElement | null,
+  /** The frame the click came from — the origin for the profile menu. See
+   *  {@link ChatAction.at} for why the host can't work this out itself. */
+  frame: HTMLIFrameElement | null,
 ): Promise<void> {
   const choice = chooseChatProfile(ctx.agents.profiles.list(), action.profile);
 
@@ -114,7 +137,9 @@ async function runChatAction(
     profileId = choice.profile.id;
   } else {
     // `showMenu` resolves when the menu closes, not with a selection, so the
-    // pick is captured by the rows' own `run` handlers.
+    // pick is captured by the rows' own `run` handlers. Safe ordering: the
+    // host closes the menu and *then* calls `run` synchronously, while this
+    // `await` resumes a microtask later — so `picked` is already set.
     let picked: string | undefined;
     await ctx.ui.showMenu({
       items: choice.candidates.map((p) => ({
@@ -123,7 +148,12 @@ async function runChatAction(
           picked = p.id;
         },
       })),
-      anchor,
+      // Frame coordinates are relative to the embedded document; the menu
+      // lives in the host's viewport, so shift by where the frame sits.
+      // Anchoring to the frame instead would hang the menu off a box the
+      // size of the whole panel, which is how this first shipped — the menu
+      // opened in the bottom corner, nowhere near the button.
+      ...menuOrigin(frame, action.at),
     });
     if (!picked) return; // dismissed
     profileId = picked;
