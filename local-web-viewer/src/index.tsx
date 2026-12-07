@@ -93,10 +93,212 @@ const STYLES = `
   outline: none;
 }
 
+/* Frame and review rail sit side by side; the column above them is the bar. */
+.lwv-body {
+  display: flex;
+  flex: 1 1 auto;
+  min-height: 0;
+  min-width: 0;
+}
+
 .lwv-content {
   position: relative;
   flex: 1 1 auto;
   min-height: 0;
+  min-width: 0;
+}
+
+/* ---- Review comments ---- */
+
+/* Count on the toolbar's comment button. */
+.lwv-count {
+  margin-left: 4px;
+  font-size: 10px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+/* The note popover. Lives in the host over the frame — a cross-origin
+   document can't be given UI of ours. */
+.lwv-note {
+  position: absolute;
+  z-index: 6;
+  width: 264px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px;
+  background: var(--silo-color-bg);
+  border: 1px solid var(--silo-color-border);
+  border-radius: var(--silo-radius-md);
+  box-shadow: 0 8px 24px rgb(0 0 0 / 28%);
+}
+
+.lwv-note-target {
+  font-size: var(--silo-font-size-sm);
+  color: var(--silo-color-text-lo);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.lwv-note-input {
+  min-height: 54px;
+  resize: vertical;
+  padding: 6px 7px;
+  font: inherit;
+  font-size: var(--silo-font-size-sm);
+  color: var(--silo-color-text);
+  background: var(--silo-color-bg-raised);
+  border: 1px solid var(--silo-color-border);
+  border-radius: var(--silo-radius-sm);
+}
+
+.lwv-note-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 6px;
+}
+
+.lwv-note-cancel,
+.lwv-note-save {
+  font: inherit;
+  font-size: var(--silo-font-size-sm);
+  padding: 4px 10px;
+  border-radius: var(--silo-radius-sm);
+  border: 1px solid var(--silo-color-border);
+  background: transparent;
+  color: var(--silo-color-text);
+  cursor: pointer;
+}
+
+.lwv-note-save {
+  background: var(--silo-color-accent);
+  border-color: var(--silo-color-accent);
+  color: var(--silo-color-bg);
+  font-weight: 500;
+}
+
+.lwv-note-save:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+/* The accumulating rail. */
+.lwv-rail {
+  flex: 0 0 236px;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  border-left: 1px solid var(--silo-color-border);
+  background: var(--silo-color-bg);
+}
+
+.lwv-rail-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 8px 7px 10px;
+  font-size: var(--silo-font-size-sm);
+  font-weight: 600;
+  color: var(--silo-color-text-lo);
+  border-bottom: 1px solid var(--silo-color-border);
+}
+
+.lwv-rail-clear,
+.lwv-rail-del {
+  display: inline-flex;
+  padding: 3px;
+  border: 0;
+  border-radius: var(--silo-radius-sm);
+  background: transparent;
+  color: var(--silo-color-text-lo);
+  cursor: pointer;
+}
+
+.lwv-rail-clear:hover,
+.lwv-rail-del:hover {
+  color: var(--silo-color-text);
+  background: var(--silo-color-bg-raised);
+}
+
+.lwv-rail-list {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.lwv-rail-empty {
+  margin: 10px 4px;
+  font-size: var(--silo-font-size-sm);
+  color: var(--silo-color-text-lo);
+}
+
+.lwv-rail-item {
+  display: flex;
+  gap: 7px;
+  padding: 7px;
+  border: 1px solid var(--silo-color-border);
+  border-radius: var(--silo-radius-sm);
+  background: var(--silo-color-bg-raised);
+}
+
+.lwv-rail-n {
+  flex: none;
+  font-size: var(--silo-font-size-sm);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--silo-color-text-lo);
+}
+
+.lwv-rail-body {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.lwv-rail-text {
+  margin: 0;
+  font-size: var(--silo-font-size-sm);
+  color: var(--silo-color-text);
+  overflow-wrap: anywhere;
+}
+
+.lwv-rail-sel,
+.lwv-rail-snip {
+  margin: 3px 0 0;
+  font-size: var(--silo-font-size-sm);
+  color: var(--silo-color-text-lo);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.lwv-rail-send {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  margin: 6px;
+  padding: 7px;
+  font: inherit;
+  font-size: var(--silo-font-size-sm);
+  font-weight: 500;
+  color: var(--silo-color-bg);
+  background: var(--silo-color-accent);
+  border: 0;
+  border-radius: var(--silo-radius-sm);
+  cursor: pointer;
+}
+
+.lwv-rail-send:disabled {
+  opacity: 0.5;
+  cursor: default;
 }
 
 .lwv-frame {

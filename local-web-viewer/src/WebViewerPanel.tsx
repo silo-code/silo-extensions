@@ -7,8 +7,11 @@ import {
   ArrowRight,
   ArrowSquareOut,
   Camera,
+  ChatCircleDots,
   Cursor,
+  PaperPlaneTilt,
   ProhibitInset,
+  Trash,
   WifiX,
 } from "@phosphor-icons/react";
 import { normalizeUrl, tabTitleFromUrl, isLocalUrl, parseTitleFromHtml } from "./local-web-viewer-model";
@@ -21,6 +24,13 @@ import {
   type ChatAction,
   type ChatTarget,
 } from "./page-actions";
+import {
+  commentsPrompt,
+  previewText,
+  reviewChatLabel,
+  shortSelector,
+  type ReviewComment,
+} from "./review-comments";
 
 interface LocalWebViewerParams {
   /** Full navigation stack, oldest first. Source of truth for back/forward — see HistoryState. */
@@ -30,6 +40,9 @@ interface LocalWebViewerParams {
   /** @deprecated Pre-history-stack persisted shape; still read as a fallback for panels saved before this field existed. */
   url?: string;
   title?: string;
+  /** Review comments not yet sent to an agent. Persisted so a workspace
+   *  switch or a restart doesn't silently bin a review in progress. */
+  comments?: ReviewComment[];
 }
 
 interface Props extends DockPanelProps<LocalWebViewerParams> {
@@ -228,6 +241,26 @@ export function LocalWebViewerPanel({ api, params, workspaceId, ctx }: Props) {
   const [picking, setPicking] = useState(false);
   const [marqueeMode, setMarqueeMode] = useState(false);
   const [marquee, setMarquee] = useState<Marquee | null>(null);
+
+  // ---- Review comments ----
+  const [comments, setComments] = useState<ReviewComment[]>(
+    () => params?.comments ?? [],
+  );
+  // The element just picked, waiting on the user to type their note. Carries
+  // the popover's host-viewport position, worked out at pick time from the
+  // element's frame-relative rect — the host never sees inside the frame.
+  const [pendingNote, setPendingNote] = useState<{
+    selector: string;
+    text: string;
+    url: string;
+    viewport: { width: number; height: number };
+    at: { x: number; y: number };
+  } | null>(null);
+  const [noteDraft, setNoteDraft] = useState("");
+  const noteInputRef = useRef<HTMLTextAreaElement>(null);
+  // Open whenever there is something in it, so a comment visibly lands
+  // somewhere rather than vanishing into a counter.
+  const railOpen = comments.length > 0 || pendingNote !== null;
 
   const iframeRef = useRef<HTMLIFrameElement>(null);
   const frameRef = useRef<WebFrame | null>(null);
@@ -628,6 +661,111 @@ export function LocalWebViewerPanel({ api, params, workspaceId, ctx }: Props) {
     }
   }
 
+  // ---- Review comments ----
+
+  // Persist alongside the rest of the panel's restore state. Written through
+  // a helper rather than a `comments` effect so a render triggered by
+  // anything else can't re-save an unchanged list.
+  function writeComments(next: ReviewComment[]) {
+    setComments(next);
+    api.updateParameters({ comments: next });
+  }
+
+  /**
+   * Enter pick mode and, once the user clicks an element, open the note
+   * popover over it.
+   *
+   * Reuses the same `pickElement` the "Pick element" button already drives —
+   * the hover highlight and Escape-to-cancel come free. The cursor is the
+   * bridge's hardcoded crosshair; a chat-bubble cursor needs an SDK change.
+   */
+  async function startComment() {
+    const frame = frameRef.current;
+    const iframe = iframeRef.current;
+    if (!frame || !iframe || picking) return;
+    setPicking(true);
+    try {
+      const picked = await frame.pickElement();
+      if (!picked) return; // Escape, or cancelled
+      const rect = iframe.getBoundingClientRect();
+      setPendingNote({
+        selector: picked.selector,
+        text: picked.text,
+        url: frame.url ?? url,
+        // The iframe's own box *is* the page's viewport, so no round trip
+        // into the frame is needed to learn how wide the page was.
+        viewport: {
+          width: Math.round(iframe.clientWidth),
+          height: Math.round(iframe.clientHeight),
+        },
+        // Frame-relative → host viewport. Anchor just under the element so
+        // the popover doesn't cover the thing being commented on.
+        at: {
+          x: rect.left + picked.rect.x,
+          y: rect.top + picked.rect.y + picked.rect.height + 6,
+        },
+      });
+      setNoteDraft("");
+      // After the layout the popover causes, not before it.
+      requestAnimationFrame(() => noteInputRef.current?.focus());
+    } catch {
+      ctx.ui.notify("error", "Couldn't pick that element.");
+    } finally {
+      setPicking(false);
+    }
+  }
+
+  function saveNote() {
+    const body = noteDraft.trim();
+    if (!pendingNote || !body) return;
+    writeComments([
+      ...comments,
+      {
+        id: crypto.randomUUID(),
+        comment: body,
+        selector: pendingNote.selector,
+        text: pendingNote.text,
+        url: pendingNote.url,
+        viewport: pendingNote.viewport,
+      },
+    ]);
+    setPendingNote(null);
+    setNoteDraft("");
+  }
+
+  /**
+   * Hand the whole review to an agent.
+   *
+   * Goes through the same action path a page-authored chat badge takes, so a
+   * review lands in the picker the user already knows — "Add to <agent>" when
+   * a chat is running, "New chat — <agent>" otherwise.
+   *
+   * The comments are **kept**, not cleared. The prompt is seeded rather than
+   * sent, so the user may still be editing it; dropping the list at this
+   * point would destroy the review if they changed their mind. Clearing is
+   * the explicit button next to it.
+   */
+  async function sendReview() {
+    if (comments.length === 0) return;
+    const iframe = iframeRef.current;
+    const rect = iframe?.getBoundingClientRect();
+    await runChatAction(
+      ctx,
+      {
+        kind: "chat",
+        label: reviewChatLabel(comments),
+        prompt: commentsPrompt(comments),
+        // Anchor the picker near the rail's button rather than the stale
+        // host cursor — same problem the badges had.
+        ...(rect
+          ? { at: { x: rect.width - 40, y: rect.height - 40 } }
+          : {}),
+      },
+      workspaceId,
+      iframe,
+    );
+  }
+
   function marqueePoint(clientX: number, clientY: number) {
     const rect = marqueeOverlayRef.current?.getBoundingClientRect();
     return { x: clientX - (rect?.left ?? 0), y: clientY - (rect?.top ?? 0) };
@@ -781,9 +919,26 @@ export function LocalWebViewerPanel({ api, params, workspaceId, ctx }: Props) {
                 <Cursor weight="bold" size={13} />
               </button>
             </Tooltip>
+            <Tooltip
+              content={
+                picking ? "Click an element… (Esc to cancel)" : "Comment on an element"
+              }
+            >
+              <button
+                className={`lwv-btn${picking ? " lwv-btn-active" : ""}`}
+                onClick={() => void startComment()}
+                disabled={picking}
+              >
+                <ChatCircleDots weight="bold" size={13} />
+                {comments.length > 0 && (
+                  <span className="lwv-count">{comments.length}</span>
+                )}
+              </button>
+            </Tooltip>
           </>
         )}
       </div>
+      <div className="lwv-body">
       <div className="lwv-content">
         <iframe
           ref={iframeRef}
@@ -840,6 +995,121 @@ export function LocalWebViewerPanel({ api, params, workspaceId, ctx }: Props) {
             </button>
           </div>
         )}
+        {pendingNote && (
+          // Positioned in the host over the frame, because the panel cannot
+          // inject UI into a cross-origin document. Clamped to the panel so
+          // an element near the right or bottom edge can't push it off.
+          <div
+            className="lwv-note"
+            style={{
+              left: Math.max(
+                8,
+                Math.min(
+                  pendingNote.at.x,
+                  (iframeRef.current?.clientWidth ?? 400) - 272,
+                ),
+              ),
+              top: Math.min(
+                pendingNote.at.y,
+                (iframeRef.current?.clientHeight ?? 400) - 136,
+              ),
+            }}
+          >
+            <div className="lwv-note-target">
+              {shortSelector(pendingNote.selector)}
+            </div>
+            <textarea
+              ref={noteInputRef}
+              className="lwv-note-input"
+              value={noteDraft}
+              placeholder="What should change here?"
+              onChange={(e) => setNoteDraft(e.target.value)}
+              onKeyDown={(e) => {
+                // Enter saves; Shift+Enter is a newline. Escape abandons —
+                // matching the pick mode the user just came out of.
+                if (e.key === "Enter" && !e.shiftKey) {
+                  e.preventDefault();
+                  saveNote();
+                } else if (e.key === "Escape") {
+                  e.preventDefault();
+                  setPendingNote(null);
+                }
+              }}
+            />
+            <div className="lwv-note-actions">
+              <button
+                className="lwv-note-cancel"
+                onClick={() => setPendingNote(null)}
+              >
+                Cancel
+              </button>
+              <button
+                className="lwv-note-save"
+                onClick={saveNote}
+                disabled={!noteDraft.trim()}
+              >
+                Add
+              </button>
+            </div>
+          </div>
+        )}
+      </div>
+      {railOpen && (
+        <div className="lwv-rail">
+          <div className="lwv-rail-head">
+            <span>
+              {comments.length} {comments.length === 1 ? "comment" : "comments"}
+            </span>
+            {comments.length > 0 && (
+              <Tooltip content="Clear all">
+                <button
+                  className="lwv-rail-clear"
+                  onClick={() => writeComments([])}
+                >
+                  <Trash weight="bold" size={12} />
+                </button>
+              </Tooltip>
+            )}
+          </div>
+          <div className="lwv-rail-list">
+            {comments.length === 0 && (
+              <p className="lwv-rail-empty">
+                Add a note and it shows up here.
+              </p>
+            )}
+            {comments.map((c, i) => (
+              <div className="lwv-rail-item" key={c.id}>
+                <div className="lwv-rail-n">{i + 1}</div>
+                <div className="lwv-rail-body">
+                  <p className="lwv-rail-text">{c.comment}</p>
+                  <p className="lwv-rail-sel">{shortSelector(c.selector)}</p>
+                  {c.text && (
+                    <p className="lwv-rail-snip">“{previewText(c.text, 48)}”</p>
+                  )}
+                </div>
+                <Tooltip content="Delete">
+                  <button
+                    className="lwv-rail-del"
+                    onClick={() =>
+                      writeComments(comments.filter((x) => x.id !== c.id))
+                    }
+                  >
+                    <Trash weight="bold" size={11} />
+                  </button>
+                </Tooltip>
+              </div>
+            ))}
+          </div>
+          <button
+            className="lwv-rail-send"
+            onClick={() => void sendReview()}
+            disabled={comments.length === 0}
+          >
+            <PaperPlaneTilt weight="bold" size={12} />
+            Send to an agent
+          </button>
+        </div>
+      )}
       </div>
     </div>
   );
