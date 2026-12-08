@@ -696,6 +696,32 @@ export function LocalWebViewerPanel({ api, params, workspaceId, ctx }: Props) {
     api.updateParameters({ comments: next });
   }
 
+  // Escape cancels comment mode from the host side too.
+  //
+  // The runtime has its own Escape handler, but it only ever sees the key
+  // when focus is inside the frame. Arming starts with a click on a toolbar
+  // button up here, so focus is in the host and the first Escape goes
+  // nowhere — the same blind spot that stopped menus closing over a
+  // webview. Two listeners, because the keystroke genuinely lands in two
+  // different documents depending on where you last clicked.
+  useEffect(() => {
+    if (!commentMode) return;
+    function onKey(e: KeyboardEvent) {
+      if (e.key !== "Escape") return;
+      // A menu is the more immediate thing to dismiss — Send opens the
+      // agent picker while comment mode can still be on, and swallowing
+      // Escape here would leave it stuck open.
+      if (document.querySelector("[data-silo-menu]")) return;
+      e.preventDefault();
+      e.stopPropagation();
+      setCommentMode(false);
+      runtime("arm(false)");
+    }
+    document.addEventListener("keydown", onKey, true);
+    return () => document.removeEventListener("keydown", onKey, true);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [commentMode]);
+
   /** Run something in the page's runtime. Silent on failure — a page that
    *  forbids `eval` in its CSP, or one mid-navigation, simply has no pins. */
   function runtime(call: string) {
