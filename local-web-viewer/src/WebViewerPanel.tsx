@@ -275,6 +275,9 @@ export function LocalWebViewerPanel({ api, params, workspaceId, onScreen, ctx }:
   // Set when focus arrives from a pointer press, so the click that focused
   // the field doesn't then collapse the selection to a caret.
   const selectOnMouseUpRef = useRef(false);
+  // Set while focus is being moved programmatically (a tab coming on
+  // screen), so the focus handler can tell that apart from a click.
+  const autoFocusRef = useRef(false);
   const iframeRef = useRef<HTMLIFrameElement>(null);
   const frameRef = useRef<WebFrame | null>(null);
   const cameraButtonRef = useRef<HTMLButtonElement>(null);
@@ -322,9 +325,13 @@ export function LocalWebViewerPanel({ api, params, workspaceId, onScreen, ctx }:
   // panel leaves a timer that fires after frame.dispose() has already run.
   const titleTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  // Coming on screen hands focus to the address bar with its contents
-  // selected, so the tab is immediately ready to be pointed somewhere else —
-  // the same thing a browser does with a new tab.
+  // Coming on screen hands focus to the address bar with the caret at the
+  // end, so the tab is ready to type into without a keystroke first.
+  //
+  // The caret, not a selection: focus arriving on its own is not a request
+  // to replace the URL, and a selected field turns the next character typed
+  // into a wipe of what was there. Appending to the end is the safe default
+  // when the user did not ask for anything yet.
   //
   // Keyed to `onScreen` rather than mount: a dock panel mounts once, when
   // its tab is created, and is never unmounted for being deselected. Mount
@@ -335,8 +342,15 @@ export function LocalWebViewerPanel({ api, params, workspaceId, onScreen, ctx }:
     // After the host has re-attached this panel's DOM; focusing a detached
     // node does nothing.
     const id = requestAnimationFrame(() => {
-      urlInputRef.current?.focus();
-      urlInputRef.current?.select();
+      const el = urlInputRef.current;
+      if (!el) return;
+      // Tells the shared focus handler this focus was not a click, so it
+      // places the caret instead of selecting.
+      autoFocusRef.current = true;
+      el.focus();
+      const end = el.value.length;
+      el.setSelectionRange(end, end);
+      autoFocusRef.current = false;
     });
     return () => cancelAnimationFrame(id);
   }, [onScreen]);
@@ -1031,8 +1045,11 @@ export function LocalWebViewerPanel({ api, params, workspaceId, onScreen, ctx }:
         <input
           ref={urlInputRef}
           onFocus={(e) => {
-            // Select on focus, not on every click: clicking a field that is
-            // already focused should place the caret, which is how an
+            // Focus moved here on its own — the tab came on screen. The
+            // caret goes to the end; the effect that did this places it.
+            if (autoFocusRef.current) return;
+            // A click: select on focus, not on every click, since clicking a
+            // field that already has focus should place the caret — how an
             // address bar behaves once you are working in it.
             e.currentTarget.select();
             selectOnMouseUpRef.current = true;
