@@ -7,8 +7,13 @@ import {
   ArrowRight,
   ArrowSquareOut,
   Camera,
+  ChatCircleDots,
   Cursor,
+  Check,
+  Copy,
+  PaperPlaneTilt,
   ProhibitInset,
+  Trash,
   WifiX,
 } from "@phosphor-icons/react";
 import { normalizeUrl, tabTitleFromUrl, isLocalUrl, parseTitleFromHtml } from "./local-web-viewer-model";
@@ -21,6 +26,15 @@ import {
   type ChatAction,
   type ChatTarget,
 } from "./page-actions";
+import {
+  commentsPrompt,
+  parseReviewMessage,
+  type ReviewOrigin,
+  reviewChatLabel,
+  type ReviewComment,
+  type ReviewMessage,
+} from "./review-comments";
+import { RUNTIME_GLOBAL, reviewRuntimeSource } from "./review-runtime";
 
 interface LocalWebViewerParams {
   /** Full navigation stack, oldest first. Source of truth for back/forward — see HistoryState. */
@@ -30,6 +44,9 @@ interface LocalWebViewerParams {
   /** @deprecated Pre-history-stack persisted shape; still read as a fallback for panels saved before this field existed. */
   url?: string;
   title?: string;
+  /** Review comments not yet sent to an agent. Persisted so a workspace
+   *  switch or a restart doesn't silently bin a review in progress. */
+  comments?: ReviewComment[];
 }
 
 interface Props extends DockPanelProps<LocalWebViewerParams> {
@@ -215,7 +232,7 @@ function blobToDataUrl(blob: Blob): Promise<string> {
 
 const DEFAULT_TITLE = "Web View";
 
-export function LocalWebViewerPanel({ api, params, workspaceId, ctx }: Props) {
+export function LocalWebViewerPanel({ api, params, workspaceId, onScreen, ctx }: Props) {
   const [historyState, setHistoryState] = useState<HistoryState>(() => initialHistoryState(params));
   const url = historyState.index >= 0 ? historyState.entries[historyState.index] : "";
   const canGoBack = historyState.index > 0;
@@ -229,6 +246,38 @@ export function LocalWebViewerPanel({ api, params, workspaceId, ctx }: Props) {
   const [marqueeMode, setMarqueeMode] = useState(false);
   const [marquee, setMarquee] = useState<Marquee | null>(null);
 
+  // ---- Review comments ----
+  // The pins, bubbles and cursor all live inside the frame (review-runtime.ts);
+  // this side keeps the list, the rail, and the handoff to an agent.
+  const [comments, setComments] = useState<ReviewComment[]>(
+    () => params?.comments ?? [],
+  );
+  const [commentMode, setCommentMode] = useState(false);
+  /** Pin the pointer is over, on either side — the rail and the page
+   *  highlight together whichever end you are hovering. */
+  const [hotId, setHotId] = useState<string | null>(null);
+  /** The row last clicked. Distinct from `hotId`: hover is transient and
+   *  follows the pointer, selection persists so you can read a long comment
+   *  in the rail while looking at its pin on the page. */
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [copied, setCopied] = useState(false);
+  // Read by the onNewWindow handler, which is wired once per connect and
+  // would otherwise close over the first render's empty list.
+  const commentsRef = useRef(comments);
+  commentsRef.current = comments;
+  const commentModeRef = useRef(commentMode);
+  commentModeRef.current = commentMode;
+  // Open whenever there is something in it, so a comment visibly lands
+  // somewhere rather than vanishing into a counter.
+  const railOpen = comments.length > 0 || commentMode;
+
+  const urlInputRef = useRef<HTMLInputElement>(null);
+  // Set when focus arrives from a pointer press, so the click that focused
+  // the field doesn't then collapse the selection to a caret.
+  const selectOnMouseUpRef = useRef(false);
+  // Set while focus is being moved programmatically (a tab coming on
+  // screen), so the focus handler can tell that apart from a click.
+  const autoFocusRef = useRef(false);
   const iframeRef = useRef<HTMLIFrameElement>(null);
   const frameRef = useRef<WebFrame | null>(null);
   const cameraButtonRef = useRef<HTMLButtonElement>(null);
@@ -275,6 +324,36 @@ export function LocalWebViewerPanel({ api, params, workspaceId, ctx }: Props) {
   // unmount — otherwise a navigation immediately followed by closing the
   // panel leaves a timer that fires after frame.dispose() has already run.
   const titleTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  // Coming on screen hands focus to the address bar with the caret at the
+  // end, so the tab is ready to type into without a keystroke first.
+  //
+  // The caret, not a selection: focus arriving on its own is not a request
+  // to replace the URL, and a selected field turns the next character typed
+  // into a wipe of what was there. Appending to the end is the safe default
+  // when the user did not ask for anything yet.
+  //
+  // Keyed to `onScreen` rather than mount: a dock panel mounts once, when
+  // its tab is created, and is never unmounted for being deselected. Mount
+  // would fire for a tab created in the background, and never again for the
+  // switches that actually matter.
+  useEffect(() => {
+    if (!onScreen) return;
+    // After the host has re-attached this panel's DOM; focusing a detached
+    // node does nothing.
+    const id = requestAnimationFrame(() => {
+      const el = urlInputRef.current;
+      if (!el) return;
+      // Tells the shared focus handler this focus was not a click, so it
+      // places the caret instead of selecting.
+      autoFocusRef.current = true;
+      el.focus();
+      const end = el.value.length;
+      el.setSelectionRange(end, end);
+      autoFocusRef.current = false;
+    });
+    return () => cancelAnimationFrame(id);
+  }, [onScreen]);
 
   // Persist on every history change — survives workspace switches and app
   // restarts. `url`/`title` kept in sync too for anything still reading them.
@@ -378,6 +457,18 @@ export function LocalWebViewerPanel({ api, params, workspaceId, ctx }: Props) {
       // document (our iframe.src assignment always creates one).
       const isOwnNav = e.newDocument && pendingOwnNavRef.current;
       if (e.newDocument) pendingOwnNavRef.current = false;
+
+      // A fresh document has no runtime and no pins — put them back. Only
+      // when there is something to show: a viewer being used for reading
+      // should not carry the overlay. Failures are swallowed deliberately
+      // (see injectRuntime) rather than warning on every page load.
+      if (e.newDocument && (commentsRef.current.length > 0 || commentModeRef.current)) {
+        void injectRuntime(frame)
+          .then(() => {
+            if (commentModeRef.current) runtime("arm(true)");
+          })
+          .catch(() => {});
+      }
 
       // All stack decisions live inside the updater: events can arrive
       // closer together than a render flush, so anything read outside prev
@@ -509,6 +600,11 @@ export function LocalWebViewerPanel({ api, params, workspaceId, ctx }: Props) {
     // viewer, so a `silo:` URL arriving here is an action request rather
     // than a link — see page-actions.ts.
     const newWindowSub = frame.onNewWindow(({ url }) => {
+      const review = parseReviewMessage(url);
+      if (review) {
+        onReviewMessage(review);
+        return;
+      }
       if (isActionUrl(url)) {
         const action = parsePageAction(url);
         if (!action) {
@@ -628,6 +724,220 @@ export function LocalWebViewerPanel({ api, params, workspaceId, ctx }: Props) {
     }
   }
 
+  // ---- Review comments ----
+
+  // Persist alongside the rest of the panel's restore state. Written through
+  // a helper rather than a `comments` effect so a render triggered by
+  // anything else can't re-save an unchanged list.
+  function writeComments(next: ReviewComment[]) {
+    setComments(next);
+    api.updateParameters({ comments: next });
+  }
+
+  // Escape cancels comment mode from the host side too.
+  //
+  // The runtime has its own Escape handler, but it only ever sees the key
+  // when focus is inside the frame. Arming starts with a click on a toolbar
+  // button up here, so focus is in the host and the first Escape goes
+  // nowhere — the same blind spot that stopped menus closing over a
+  // webview. Two listeners, because the keystroke genuinely lands in two
+  // different documents depending on where you last clicked.
+  useEffect(() => {
+    if (!commentMode) return;
+    function onKey(e: KeyboardEvent) {
+      if (e.key !== "Escape") return;
+      // A menu is the more immediate thing to dismiss — Send opens the
+      // agent picker while comment mode can still be on, and swallowing
+      // Escape here would leave it stuck open.
+      if (document.querySelector("[data-silo-menu]")) return;
+      e.preventDefault();
+      e.stopPropagation();
+      setCommentMode(false);
+      runtime("arm(false)");
+    }
+    document.addEventListener("keydown", onKey, true);
+    return () => document.removeEventListener("keydown", onKey, true);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [commentMode]);
+
+  /** Run something in the page's runtime. Silent on failure — a page that
+   *  forbids `eval` in its CSP, or one mid-navigation, simply has no pins. */
+  function runtime(call: string) {
+    void frameRef.current?.exec(`${RUNTIME_GLOBAL} && ${RUNTIME_GLOBAL}.${call}`)
+      .catch(() => {});
+  }
+
+  /**
+   * Make sure the page is carrying the review runtime, then toggle comment
+   * mode on it.
+   *
+   * Injected on demand rather than on every load: a viewer used for reading
+   * should not be paying for pin machinery it never shows. Re-injecting is
+   * safe — the runtime tears down any previous instance first — which is
+   * also how a navigation recovers.
+   */
+  async function toggleCommentMode() {
+    const frame = frameRef.current;
+    if (!frame) return;
+    const next = !commentMode;
+    setCommentMode(next);
+    if (!next) {
+      runtime("arm(false)");
+      return;
+    }
+    try {
+      await injectRuntime(frame);
+      runtime("arm(true)");
+    } catch {
+      setCommentMode(false);
+      ctx.ui.notify(
+        "warn",
+        "This page won't allow the comment overlay (its CSP blocks injected script).",
+      );
+    }
+  }
+
+  /**
+   * Put the runtime into the page and re-place every comment's pin.
+   *
+   * Needed on every fresh document, not just when comment mode is switched
+   * on: the pins live in the page, so anything that reloads it — a
+   * navigation, or this panel remounting when you leave the tab and come
+   * back — takes them with it. The comments themselves survive in the
+   * panel's params, which is why the rail stayed right while the page went
+   * blank. Throws so the toggle can report a CSP refusal; the navigation
+   * path swallows it, since a page that cannot take the overlay should not
+   * nag on every load.
+   */
+  async function injectRuntime(frame: WebFrame) {
+    await frame.exec(reviewRuntimeSource(accentColor()));
+    for (const [i, c] of commentsRef.current.entries()) {
+      await frame.exec(
+        `${RUNTIME_GLOBAL}.restore(${JSON.stringify({
+          id: c.id,
+          n: i + 1,
+          anchor: c.anchor,
+          comment: c.comment,
+        })})`,
+      );
+    }
+  }
+
+  /** Which workspace this viewer lives in, for the prompt's header. The
+   *  folder is the point: an agent handed `localhost:9205` cannot tell
+   *  which checkout serves it. */
+  function reviewOrigin(): ReviewOrigin | undefined {
+    const ws = ctx.workspaces
+      .getState()
+      .all.find((w) => w.id === workspaceId);
+    if (!ws) return undefined;
+    return { workspace: ws.name, folder: ws.folder };
+  }
+
+  /** The accent the pins and cursor are drawn in, read off the live theme so
+   *  the overlay matches the app rather than hard-coding a colour. */
+  function accentColor(): string {
+    const v = getComputedStyle(document.documentElement)
+      .getPropertyValue("--silo-color-accent")
+      .trim();
+    return v || "#2F54D4";
+  }
+
+  /** One message from the in-page runtime. */
+  function onReviewMessage(msg: ReviewMessage) {
+    if (msg.kind === "disarm") {
+      setCommentMode(false);
+      return;
+    }
+    if (msg.kind === "enter") {
+      setHotId(msg.id);
+      return;
+    }
+    if (msg.kind === "leave") {
+      setHotId((cur) => (cur === msg.id ? null : cur));
+      return;
+    }
+    if (msg.kind === "remove") {
+      writeComments(commentsRef.current.filter((c) => c.id !== msg.id));
+      return;
+    }
+    // "add" — a comment was written on a pin in the page.
+    const iframe = iframeRef.current;
+    writeComments([
+      ...commentsRef.current,
+      {
+        id: msg.id,
+        comment: msg.text,
+        anchor: { selector: msg.selector, x: msg.x, y: msg.y },
+        text: msg.label,
+        url: frameRef.current?.url ?? url,
+        // The iframe's own box *is* the page's viewport, so no round trip
+        // into the frame is needed to learn how wide the page was.
+        viewport: {
+          width: Math.round(iframe?.clientWidth ?? 0),
+          height: Math.round(iframe?.clientHeight ?? 0),
+        },
+      },
+    ]);
+    // One comment per click: the runtime disarms itself after placing a pin,
+    // so arming again here would make every click a new comment.
+    setCommentMode(false);
+  }
+
+  /**
+   * Hand the whole review to an agent.
+   *
+   * Goes through the same action path a page-authored chat badge takes, so a
+   * review lands in the picker the user already knows — "Add to <agent>" when
+   * a chat is running, "New chat — <agent>" otherwise.
+   *
+   * The review is **cleared** once it has been handed over — the comments
+   * now live in the composer, and leaving the pins up invites sending the
+   * same notes twice. The text is seeded rather than sent, so nothing is
+   * lost: it is sitting in the chat tab, editable, until the user sends it.
+   */
+  async function sendReview() {
+    if (comments.length === 0) return;
+    const iframe = iframeRef.current;
+    const rect = iframe?.getBoundingClientRect();
+    await runChatAction(
+      ctx,
+      {
+        kind: "chat",
+        label: reviewChatLabel(comments),
+        prompt: commentsPrompt(comments, reviewOrigin()),
+        // Anchor the picker near the rail's button rather than the stale
+        // host cursor — same problem the badges had.
+        ...(rect
+          ? { at: { x: rect.width - 40, y: rect.height - 40 } }
+          : {}),
+      },
+      workspaceId,
+      iframe,
+    );
+    writeComments([]);
+    runtime("clear()");
+    setCommentMode(false);
+    setSelectedId(null);
+  }
+
+  /** Put the same text on the clipboard instead of handing it to an agent —
+   *  for pasting into a PR, an issue, or an agent running elsewhere. */
+  async function copyReview() {
+    if (comments.length === 0) return;
+    try {
+      await navigator.clipboard.writeText(
+        commentsPrompt(comments, reviewOrigin()),
+      );
+      setCopied(true);
+      // Confirm in place rather than with a toast: the button is right
+      // under the user's eye, and a toast for a copy is noise.
+      setTimeout(() => setCopied(false), 1400);
+    } catch {
+      ctx.ui.notify("error", "Couldn't copy the review.");
+    }
+  }
+
   function marqueePoint(clientX: number, clientY: number) {
     const rect = marqueeOverlayRef.current?.getBoundingClientRect();
     return { x: clientX - (rect?.left ?? 0), y: clientY - (rect?.top ?? 0) };
@@ -733,6 +1043,33 @@ export function LocalWebViewerPanel({ api, params, workspaceId, ctx }: Props) {
           </button>
         </Tooltip>
         <input
+          ref={urlInputRef}
+          onFocus={(e) => {
+            // Focus moved here on its own — the tab came on screen. The
+            // caret goes to the end; the effect that did this places it.
+            if (autoFocusRef.current) return;
+            // A click: select on focus, not on every click, since clicking a
+            // field that already has focus should place the caret — how an
+            // address bar behaves once you are working in it.
+            e.currentTarget.select();
+            selectOnMouseUpRef.current = true;
+          }}
+          onMouseDown={() => {
+            if (document.activeElement !== urlInputRef.current) {
+              selectOnMouseUpRef.current = true;
+            }
+          }}
+          onMouseUp={(e) => {
+            // The press that moved focus here also sets a caret, undoing the
+            // selection made in onFocus. Swallow that one mouseup only.
+            if (selectOnMouseUpRef.current) {
+              e.preventDefault();
+              selectOnMouseUpRef.current = false;
+            }
+          }}
+          onBlur={() => {
+            selectOnMouseUpRef.current = false;
+          }}
           className="lwv-url-input"
           type="text"
           value={addressBar}
@@ -747,7 +1084,6 @@ export function LocalWebViewerPanel({ api, params, workspaceId, ctx }: Props) {
             }
             if (e.key === "Escape") setAddressBar(url);
           }}
-          onFocus={(e) => e.target.select()}
           placeholder="Enter a URL and press Enter"
           spellCheck={false}
           autoCapitalize="off"
@@ -781,9 +1117,25 @@ export function LocalWebViewerPanel({ api, params, workspaceId, ctx }: Props) {
                 <Cursor weight="bold" size={13} />
               </button>
             </Tooltip>
+            <Tooltip
+              content={
+                commentMode ? "Click anything to comment (Esc to stop)" : "Comment on the page"
+              }
+            >
+              <button
+                className={`lwv-btn${commentMode ? " lwv-btn-active" : ""}`}
+                onClick={() => void toggleCommentMode()}
+              >
+                <ChatCircleDots weight="bold" size={13} />
+                {comments.length > 0 && (
+                  <span className="lwv-count">{comments.length}</span>
+                )}
+              </button>
+            </Tooltip>
           </>
         )}
       </div>
+      <div className="lwv-body">
       <div className="lwv-content">
         <iframe
           ref={iframeRef}
@@ -840,6 +1192,105 @@ export function LocalWebViewerPanel({ api, params, workspaceId, ctx }: Props) {
             </button>
           </div>
         )}
+      </div>
+      {railOpen && (
+        <div className="lwv-rail">
+          <div className="lwv-rail-head">
+            <span>
+              {comments.length} {comments.length === 1 ? "comment" : "comments"}
+            </span>
+            {comments.length > 0 && (
+              <Tooltip content="Clear all">
+                <button
+                  className="lwv-rail-clear"
+                  onClick={() => {
+                    writeComments([]);
+                    runtime("clear()");
+                    setSelectedId(null);
+                  }}
+                >
+                  <Trash weight="bold" size={12} />
+                </button>
+              </Tooltip>
+            )}
+          </div>
+          <div className="lwv-rail-list">
+            {comments.length === 0 && (
+              <p className="lwv-rail-empty">
+                Add a note and it shows up here.
+              </p>
+            )}
+            {comments.map((c, i) => (
+              <div
+                className={
+                  "lwv-rail-item" +
+                  (hotId === c.id ? " lwv-rail-hot" : "") +
+                  (selectedId === c.id ? " lwv-rail-sel-on" : "")
+                }
+                key={c.id}
+                // Hovering either end lights up both, so you can see which
+                // pin a comment belongs to without clicking anything.
+                onMouseEnter={() => {
+                  setHotId(c.id);
+                  runtime(`hot(${JSON.stringify(c.id)})`);
+                }}
+                onMouseLeave={() => {
+                  setHotId(null);
+                  runtime("hot(null)");
+                }}
+                onClick={() => {
+                  setSelectedId(c.id);
+                  runtime(`open(${JSON.stringify(c.id)})`);
+                }}
+              >
+                <div className="lwv-rail-n">{i + 1}</div>
+                {/* Number and the user's own words, nothing else. The
+                    selector and element text are still carried on the
+                    comment and still go to the agent — they are evidence
+                    for the agent, not something to read while reviewing. */}
+                <p className="lwv-rail-text">{c.comment}</p>
+                <Tooltip content="Delete">
+                  <button
+                    className="lwv-rail-del"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      writeComments(comments.filter((x) => x.id !== c.id));
+                      runtime(`remove(${JSON.stringify(c.id)})`);
+                      setSelectedId((cur) => (cur === c.id ? null : cur));
+                    }}
+                  >
+                    <Trash weight="bold" size={11} />
+                  </button>
+                </Tooltip>
+              </div>
+            ))}
+          </div>
+          <div className="lwv-rail-foot">
+            <Tooltip content="Copy the review as text">
+              <button
+                className="lwv-rail-copy"
+                onClick={() => void copyReview()}
+                disabled={comments.length === 0}
+              >
+                {copied ? (
+                  <Check weight="bold" size={12} />
+                ) : (
+                  <Copy weight="bold" size={12} />
+                )}
+                {copied ? "Copied" : "Copy"}
+              </button>
+            </Tooltip>
+            <button
+              className="lwv-rail-send"
+              onClick={() => void sendReview()}
+              disabled={comments.length === 0}
+            >
+              <PaperPlaneTilt weight="bold" size={12} />
+              Send to an agent
+            </button>
+          </div>
+        </div>
+      )}
       </div>
     </div>
   );

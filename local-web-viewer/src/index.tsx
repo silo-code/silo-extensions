@@ -93,10 +93,302 @@ const STYLES = `
   outline: none;
 }
 
+/* Frame and review rail sit side by side; the column above them is the bar. */
+.lwv-body {
+  display: flex;
+  flex: 1 1 auto;
+  min-height: 0;
+  min-width: 0;
+}
+
 .lwv-content {
   position: relative;
   flex: 1 1 auto;
   min-height: 0;
+  min-width: 0;
+}
+
+/* ---- Review comments ---- */
+
+/* Count on the toolbar's comment button. */
+.lwv-count {
+  margin-left: 4px;
+  font-size: 10px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+/* The note popover. Lives in the host over the frame — a cross-origin
+   document can't be given UI of ours. */
+.lwv-note {
+  position: absolute;
+  z-index: 6;
+  width: 264px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px;
+  background: var(--silo-color-bg);
+  border: 1px solid var(--silo-color-border);
+  border-radius: var(--silo-radius-md);
+  box-shadow: 0 8px 24px rgb(0 0 0 / 28%);
+}
+
+.lwv-note-target {
+  font-size: var(--silo-font-size-sm);
+  color: var(--silo-color-text-lo);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.lwv-note-input {
+  min-height: 54px;
+  resize: vertical;
+  padding: 6px 7px;
+  font: inherit;
+  font-size: var(--silo-font-size-sm);
+  color: var(--silo-color-text);
+  background: var(--silo-color-bg-raised);
+  border: 1px solid var(--silo-color-border);
+  border-radius: var(--silo-radius-sm);
+}
+
+.lwv-note-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 6px;
+}
+
+.lwv-note-cancel,
+.lwv-note-save {
+  font: inherit;
+  font-size: var(--silo-font-size-sm);
+  padding: 4px 10px;
+  border-radius: var(--silo-radius-sm);
+  border: 1px solid var(--silo-color-border);
+  background: transparent;
+  color: var(--silo-color-text);
+  cursor: pointer;
+}
+
+.lwv-note-save {
+  background: var(--silo-color-accent);
+  border-color: var(--silo-color-accent);
+  color: var(--silo-color-bg);
+  font-weight: 500;
+}
+
+.lwv-note-save:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+/* The accumulating rail. */
+.lwv-rail {
+  flex: 0 0 236px;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  border-left: 1px solid var(--silo-color-border);
+  background: var(--silo-color-toolbar-bg);
+}
+
+.lwv-rail-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 8px 7px 10px;
+  font-size: var(--silo-font-size-sm);
+  font-weight: 600;
+  color: var(--silo-color-text-lo);
+  border-bottom: 1px solid var(--silo-color-border);
+}
+
+.lwv-rail-clear,
+.lwv-rail-del {
+  display: inline-flex;
+  padding: 3px;
+  border: 0;
+  border-radius: var(--silo-radius-sm);
+  background: transparent;
+  color: var(--silo-color-text-lo);
+  cursor: pointer;
+}
+
+.lwv-rail-clear:hover,
+.lwv-rail-del:hover {
+  color: var(--silo-color-text);
+  background: var(--silo-color-bg-raised);
+}
+
+/* Sized to content, not to the rail: the list takes only the height its
+   comments need, so the buttons sit directly beneath the last one instead
+   of being pushed to the bottom of an empty rail. It still shrinks and
+   scrolls once the comments outgrow the space, and the footer stays put. */
+.lwv-rail-list {
+  flex: 0 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.lwv-rail-empty {
+  margin: 10px 4px;
+  font-size: var(--silo-font-size-sm);
+  color: var(--silo-color-text-lo);
+}
+
+/* No border: the rows are a list, not a stack of cards, and an outline on
+   each one fights the numbers for attention. Separation comes from the gap
+   and, when a row matters, from its background. */
+.lwv-rail-item {
+  position: relative;
+  display: flex;
+  gap: 8px;
+  padding: 6px 7px 6px 9px;
+  border: 0;
+  border-radius: var(--silo-radius-sm);
+  background: transparent;
+  cursor: pointer;
+  transition: background 120ms ease;
+}
+
+/* Hover and selection read differently: hover is a wash that follows the
+   pointer, selection adds a persistent accent rule down the left edge, so
+   the row you picked stays obvious once the pointer is back on the page. */
+.lwv-rail-item:hover,
+.lwv-rail-item.lwv-rail-hot {
+  background: var(--silo-color-bg-hover);
+}
+
+.lwv-rail-item.lwv-rail-sel-on {
+  background: var(--silo-color-bg-hover);
+}
+
+.lwv-rail-item.lwv-rail-sel-on::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 6px;
+  bottom: 6px;
+  width: 2px;
+  border-radius: 0 2px 2px 0;
+  background: var(--silo-color-accent);
+}
+
+/* The delete button stays out of the way until the row is engaged with —
+   it is the one destructive control in a list you are scanning. */
+.lwv-rail-del {
+  flex: none;
+  align-self: flex-start;
+  opacity: 0;
+  transition: opacity 120ms ease;
+}
+
+.lwv-rail-item:hover .lwv-rail-del,
+.lwv-rail-item:focus-within .lwv-rail-del {
+  opacity: 1;
+}
+
+@media (hover: none) {
+  .lwv-rail-del {
+    opacity: 1;
+  }
+}
+
+.lwv-rail-item.lwv-rail-sel-on .lwv-rail-n,
+.lwv-rail-item.lwv-rail-hot .lwv-rail-n {
+  color: var(--silo-color-accent);
+}
+
+.lwv-rail-n {
+  flex: none;
+  min-width: 11px;
+  font-size: var(--silo-font-size-sm);
+  line-height: 1.45;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+  color: var(--silo-color-text-lo);
+}
+
+.lwv-rail-text {
+  flex: 1 1 auto;
+  min-width: 0;
+  margin: 0;
+  font-size: var(--silo-font-size-sm);
+  line-height: 1.45;
+  color: var(--silo-color-text);
+  overflow-wrap: anywhere;
+}
+
+/* Pinned beneath the list, which is why it carries its own top border:
+   once the comments scroll, the rule is what separates them from the
+   controls. */
+.lwv-rail-foot {
+  flex: none;
+  display: flex;
+  gap: 6px;
+  padding: 6px;
+  border-top: 1px solid var(--silo-color-border);
+}
+
+.lwv-rail-copy,
+.lwv-rail-send {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 7px;
+  font: inherit;
+  font-size: var(--silo-font-size-sm);
+  font-weight: 500;
+  border-radius: var(--silo-radius-sm);
+  cursor: pointer;
+  transition:
+    background 120ms ease,
+    border-color 120ms ease,
+    color 120ms ease;
+}
+
+.lwv-rail-copy {
+  flex: none;
+  padding: 7px 10px;
+  color: var(--silo-color-text);
+  background: transparent;
+  border: 1px solid var(--silo-color-border);
+}
+
+.lwv-rail-copy:hover:not(:disabled) {
+  border-color: var(--silo-color-border-strong);
+  background: var(--silo-color-bg-hover);
+}
+
+.lwv-rail-send {
+  flex: 1 1 auto;
+  color: #fff;
+  background: var(--silo-color-accent);
+  border: 1px solid var(--silo-color-accent);
+}
+
+/* The accent is already the brightest thing in the rail, so hover can't go
+   brighter without glaring. Darkening it keeps the button solid and reads
+   as a press — the previous version had no hover rule at all, which let the
+   generic button hover wash it out. */
+.lwv-rail-send:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--silo-color-accent) 82%, black);
+  border-color: color-mix(in srgb, var(--silo-color-accent) 82%, black);
+}
+
+.lwv-rail-copy:disabled,
+.lwv-rail-send:disabled {
+  opacity: 0.45;
+  cursor: default;
 }
 
 .lwv-frame {
