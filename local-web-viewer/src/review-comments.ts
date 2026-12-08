@@ -1,3 +1,5 @@
+import { clampUnit, type PinAnchor } from "./review-anchor";
+
 /**
  * Review comments — point at something on the page, say what's wrong, send
  * the pile to a coding agent.
@@ -14,12 +16,15 @@
 
 /** One comment, pinned to the element it was made on. */
 export interface ReviewComment {
-  /** Stable id for list keys and deletion. */
+  /** Stable id for list keys and deletion. Minted by the in-page runtime,
+   *  which is the side that owns the pin it names. */
   readonly id: string;
   /** What the user typed. */
   readonly comment: string;
-  /** CSS selector breadcrumb from `pickElement`, e.g. `div.card > h2`. */
-  readonly selector: string;
+  /** Element plus a fraction across and down it — see `review-anchor.ts`.
+   *  Kept rather than a bare selector so the pin can be put back on the
+   *  page after a reload, at the right spot inside its element. */
+  readonly anchor: PinAnchor;
   /** The element's own trimmed text, truncated by the bridge. May be empty. */
   readonly text: string;
   /** The page the comment was made on — comments outlive navigation. */
@@ -80,7 +85,7 @@ export function commentsPrompt(comments: readonly ReviewComment[]): string {
     lines.push("", `## ${url}`, `Viewport: ${v.width}×${v.height}`);
     group.forEach((c, i) => {
       lines.push("", `${i + 1}. ${c.comment}`);
-      lines.push(`   Element: ${c.selector}`);
+      lines.push(`   Element: ${c.anchor.selector}`);
       if (c.text) lines.push(`   Text: "${previewText(c.text, 120)}"`);
     });
   }
@@ -92,4 +97,79 @@ export function commentsPrompt(comments: readonly ReviewComment[]): string {
 /** A tab label for the chat a review opens — short, and says what it is. */
 export function reviewChatLabel(comments: readonly ReviewComment[]): string {
   return comments.length === 1 ? "1 comment" : `${comments.length} comments`;
+}
+
+/**
+ * What the in-page runtime tells the panel. The page's only channel back is
+ * a `silo:` URL (see `page-actions.ts`), so every event arrives as a query
+ * string and has to be re-typed on arrival.
+ */
+export type ReviewMessage =
+  /** A comment was written on a pin. */
+  | {
+      readonly kind: "add";
+      readonly id: string;
+      readonly text: string;
+      readonly selector: string;
+      readonly label: string;
+      /** Fractions within the element, so the pin can be replaced later. */
+      readonly x: number;
+      readonly y: number;
+    }
+  /** A pin was abandoned or deleted in the page. */
+  | { readonly kind: "remove"; readonly id: string }
+  /** The pointer entered or left a pin — drives the rail's highlight. */
+  | { readonly kind: "enter"; readonly id: string }
+  | { readonly kind: "leave"; readonly id: string }
+  /** Escape was pressed in the page; comment mode is off. */
+  | { readonly kind: "disarm" };
+
+/** True for a URL the review runtime posted, as opposed to a chat action. */
+export function isReviewUrl(url: string): boolean {
+  try {
+    const u = new URL(url);
+    return u.protocol === "silo:" && u.hostname === "review";
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Parse one runtime message, or `null` when it is malformed.
+ *
+ * Every arm needs an id except `disarm`, and `add` additionally needs text —
+ * a comment with nothing in it is not a comment.
+ */
+export function parseReviewMessage(url: string): ReviewMessage | null {
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    return null;
+  }
+  if (parsed.protocol !== "silo:" || parsed.hostname !== "review") return null;
+
+  const kind = parsed.searchParams.get("kind");
+  if (kind === "disarm") return { kind: "disarm" };
+
+  const id = parsed.searchParams.get("id");
+  if (!id) return null;
+
+  if (kind === "remove") return { kind: "remove", id };
+  if (kind === "enter") return { kind: "enter", id };
+  if (kind === "leave") return { kind: "leave", id };
+  if (kind === "add") {
+    const text = parsed.searchParams.get("text")?.trim();
+    if (!text) return null;
+    return {
+      kind: "add",
+      id,
+      text,
+      selector: parsed.searchParams.get("selector") ?? "",
+      label: parsed.searchParams.get("label") ?? "",
+      x: clampUnit(Number(parsed.searchParams.get("x"))),
+      y: clampUnit(Number(parsed.searchParams.get("y"))),
+    };
+  }
+  return null;
 }

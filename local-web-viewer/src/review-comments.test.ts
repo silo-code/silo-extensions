@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
   commentsPrompt,
+  isReviewUrl,
+  parseReviewMessage,
   previewText,
   reviewChatLabel,
   shortSelector,
@@ -11,7 +13,7 @@ function comment(over: Partial<ReviewComment> = {}): ReviewComment {
   return {
     id: "c1",
     comment: "Move this above the fold",
-    selector: "html > body > div.app > main > h2.title",
+    anchor: { selector: "html > body > div.app > main > h2.title", x: 0.4, y: 0.6 },
     text: "Quarterly revenue",
     url: "http://localhost:3000/dashboard",
     viewport: { width: 1280, height: 800 },
@@ -99,5 +101,75 @@ describe("reviewChatLabel", () => {
     expect(reviewChatLabel([comment(), comment({ id: "c2" })])).toBe(
       "2 comments",
     );
+  });
+});
+
+describe("parseReviewMessage", () => {
+  const base = "silo://review?id=p1";
+
+  it("reads an add with its anchor fractions", () => {
+    expect(
+      parseReviewMessage(
+        `${base}&kind=add&text=Move%20this&selector=main%20%3E%20h2&x=0.4&y=0.6&label=Title`,
+      ),
+    ).toEqual({
+      kind: "add",
+      id: "p1",
+      text: "Move this",
+      selector: "main > h2",
+      label: "Title",
+      x: 0.4,
+      y: 0.6,
+    });
+  });
+
+  it("clamps fractions that arrive out of range or unparseable", () => {
+    // The page computes these; a reflow mid-click shouldn't strand a pin
+    // outside its own element.
+    const m = parseReviewMessage(`${base}&kind=add&text=hi&x=3&y=nope`);
+    expect(m).toMatchObject({ x: 1, y: 0 });
+  });
+
+  it("reads the pointer and removal events", () => {
+    expect(parseReviewMessage(`${base}&kind=enter`)).toEqual({
+      kind: "enter",
+      id: "p1",
+    });
+    expect(parseReviewMessage(`${base}&kind=leave`)).toEqual({
+      kind: "leave",
+      id: "p1",
+    });
+    expect(parseReviewMessage(`${base}&kind=remove`)).toEqual({
+      kind: "remove",
+      id: "p1",
+    });
+  });
+
+  it("reads disarm, which carries no pin", () => {
+    expect(parseReviewMessage("silo://review?kind=disarm")).toEqual({
+      kind: "disarm",
+    });
+  });
+
+  it("rejects an add with no text — that is an abandoned pin, not a comment", () => {
+    expect(parseReviewMessage(`${base}&kind=add&text=%20%20`)).toBeNull();
+    expect(parseReviewMessage(`${base}&kind=add`)).toBeNull();
+  });
+
+  it("rejects a missing id, an unknown kind, and other schemes", () => {
+    expect(parseReviewMessage("silo://review?kind=enter")).toBeNull();
+    expect(parseReviewMessage(`${base}&kind=wat`)).toBeNull();
+    expect(parseReviewMessage("silo://chat?id=p1&kind=enter")).toBeNull();
+    expect(parseReviewMessage("https://review?id=p1&kind=enter")).toBeNull();
+    expect(parseReviewMessage("garbage")).toBeNull();
+  });
+});
+
+describe("isReviewUrl", () => {
+  it("separates review traffic from chat actions", () => {
+    expect(isReviewUrl("silo://review?kind=disarm")).toBe(true);
+    expect(isReviewUrl("silo://chat?prompt=hi")).toBe(false);
+    expect(isReviewUrl("https://example.com")).toBe(false);
+    expect(isReviewUrl("nonsense")).toBe(false);
   });
 });

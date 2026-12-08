@@ -26,11 +26,14 @@ import {
 } from "./page-actions";
 import {
   commentsPrompt,
+  parseReviewMessage,
   previewText,
   reviewChatLabel,
   shortSelector,
   type ReviewComment,
+  type ReviewMessage,
 } from "./review-comments";
+import { RUNTIME_GLOBAL, reviewRuntimeSource } from "./review-runtime";
 
 interface LocalWebViewerParams {
   /** Full navigation stack, oldest first. Source of truth for back/forward — see HistoryState. */
@@ -243,24 +246,22 @@ export function LocalWebViewerPanel({ api, params, workspaceId, ctx }: Props) {
   const [marquee, setMarquee] = useState<Marquee | null>(null);
 
   // ---- Review comments ----
+  // The pins, bubbles and cursor all live inside the frame (review-runtime.ts);
+  // this side keeps the list, the rail, and the handoff to an agent.
   const [comments, setComments] = useState<ReviewComment[]>(
     () => params?.comments ?? [],
   );
-  // The element just picked, waiting on the user to type their note. Carries
-  // the popover's host-viewport position, worked out at pick time from the
-  // element's frame-relative rect — the host never sees inside the frame.
-  const [pendingNote, setPendingNote] = useState<{
-    selector: string;
-    text: string;
-    url: string;
-    viewport: { width: number; height: number };
-    at: { x: number; y: number };
-  } | null>(null);
-  const [noteDraft, setNoteDraft] = useState("");
-  const noteInputRef = useRef<HTMLTextAreaElement>(null);
+  const [commentMode, setCommentMode] = useState(false);
+  /** Pin the pointer is over, on either side — the rail and the page
+   *  highlight together whichever end you are hovering. */
+  const [hotId, setHotId] = useState<string | null>(null);
+  // Read by the onNewWindow handler, which is wired once per connect and
+  // would otherwise close over the first render's empty list.
+  const commentsRef = useRef(comments);
+  commentsRef.current = comments;
   // Open whenever there is something in it, so a comment visibly lands
   // somewhere rather than vanishing into a counter.
-  const railOpen = comments.length > 0 || pendingNote !== null;
+  const railOpen = comments.length > 0 || commentMode;
 
   const iframeRef = useRef<HTMLIFrameElement>(null);
   const frameRef = useRef<WebFrame | null>(null);
@@ -542,6 +543,11 @@ export function LocalWebViewerPanel({ api, params, workspaceId, ctx }: Props) {
     // viewer, so a `silo:` URL arriving here is an action request rather
     // than a link — see page-actions.ts.
     const newWindowSub = frame.onNewWindow(({ url }) => {
+      const review = parseReviewMessage(url);
+      if (review) {
+        onReviewMessage(review);
+        return;
+      }
       if (isActionUrl(url)) {
         const action = parsePageAction(url);
         if (!action) {
@@ -671,66 +677,103 @@ export function LocalWebViewerPanel({ api, params, workspaceId, ctx }: Props) {
     api.updateParameters({ comments: next });
   }
 
+  /** Run something in the page's runtime. Silent on failure — a page that
+   *  forbids `eval` in its CSP, or one mid-navigation, simply has no pins. */
+  function runtime(call: string) {
+    void frameRef.current?.exec(`${RUNTIME_GLOBAL} && ${RUNTIME_GLOBAL}.${call}`)
+      .catch(() => {});
+  }
+
   /**
-   * Enter pick mode and, once the user clicks an element, open the note
-   * popover over it.
+   * Make sure the page is carrying the review runtime, then toggle comment
+   * mode on it.
    *
-   * Reuses the same `pickElement` the "Pick element" button already drives —
-   * the hover highlight and Escape-to-cancel come free. The cursor is the
-   * bridge's hardcoded crosshair; a chat-bubble cursor needs an SDK change.
+   * Injected on demand rather than on every load: a viewer used for reading
+   * should not be paying for pin machinery it never shows. Re-injecting is
+   * safe — the runtime tears down any previous instance first — which is
+   * also how a navigation recovers.
    */
-  async function startComment() {
+  async function toggleCommentMode() {
     const frame = frameRef.current;
-    const iframe = iframeRef.current;
-    if (!frame || !iframe || picking) return;
-    setPicking(true);
+    if (!frame) return;
+    const next = !commentMode;
+    setCommentMode(next);
+    if (!next) {
+      runtime("arm(false)");
+      return;
+    }
     try {
-      const picked = await frame.pickElement();
-      if (!picked) return; // Escape, or cancelled
-      const rect = iframe.getBoundingClientRect();
-      setPendingNote({
-        selector: picked.selector,
-        text: picked.text,
-        url: frame.url ?? url,
-        // The iframe's own box *is* the page's viewport, so no round trip
-        // into the frame is needed to learn how wide the page was.
-        viewport: {
-          width: Math.round(iframe.clientWidth),
-          height: Math.round(iframe.clientHeight),
-        },
-        // Frame-relative → host viewport. Anchor just under the element so
-        // the popover doesn't cover the thing being commented on.
-        at: {
-          x: rect.left + picked.rect.x,
-          y: rect.top + picked.rect.y + picked.rect.height + 6,
-        },
-      });
-      setNoteDraft("");
-      // After the layout the popover causes, not before it.
-      requestAnimationFrame(() => noteInputRef.current?.focus());
+      await frame.exec(reviewRuntimeSource(accentColor()));
+      // Re-place any comments the page doesn't know about yet (a reload, or
+      // a review carried across a restart).
+      for (const [i, c] of commentsRef.current.entries()) {
+        await frame.exec(
+          `${RUNTIME_GLOBAL}.restore(${JSON.stringify({
+            id: c.id,
+            n: i + 1,
+            anchor: c.anchor,
+            comment: c.comment,
+          })})`,
+        );
+      }
+      runtime("arm(true)");
     } catch {
-      ctx.ui.notify("error", "Couldn't pick that element.");
-    } finally {
-      setPicking(false);
+      setCommentMode(false);
+      ctx.ui.notify(
+        "warn",
+        "This page won't allow the comment overlay (its CSP blocks injected script).",
+      );
     }
   }
 
-  function saveNote() {
-    const body = noteDraft.trim();
-    if (!pendingNote || !body) return;
+  /** The accent the pins and cursor are drawn in, read off the live theme so
+   *  the overlay matches the app rather than hard-coding a colour. */
+  function accentColor(): string {
+    const v = getComputedStyle(document.documentElement)
+      .getPropertyValue("--silo-color-accent")
+      .trim();
+    return v || "#2F54D4";
+  }
+
+  /** One message from the in-page runtime. */
+  function onReviewMessage(msg: ReviewMessage) {
+    if (msg.kind === "disarm") {
+      setCommentMode(false);
+      return;
+    }
+    if (msg.kind === "enter") {
+      setHotId(msg.id);
+      return;
+    }
+    if (msg.kind === "leave") {
+      setHotId((cur) => (cur === msg.id ? null : cur));
+      return;
+    }
+    if (msg.kind === "remove") {
+      writeComments(commentsRef.current.filter((c) => c.id !== msg.id));
+      return;
+    }
+    // "add" — a comment was written on a pin in the page.
+    const iframe = iframeRef.current;
     writeComments([
-      ...comments,
+      ...commentsRef.current,
       {
-        id: crypto.randomUUID(),
-        comment: body,
-        selector: pendingNote.selector,
-        text: pendingNote.text,
-        url: pendingNote.url,
-        viewport: pendingNote.viewport,
+        id: msg.id,
+        comment: msg.text,
+        anchor: { selector: msg.selector, x: msg.x, y: msg.y },
+        text: msg.label,
+        url: frameRef.current?.url ?? url,
+        // The iframe's own box *is* the page's viewport, so no round trip
+        // into the frame is needed to learn how wide the page was.
+        viewport: {
+          width: Math.round(iframe?.clientWidth ?? 0),
+          height: Math.round(iframe?.clientHeight ?? 0),
+        },
       },
     ]);
-    setPendingNote(null);
-    setNoteDraft("");
+    // One comment per click: the runtime disarms itself after placing a pin,
+    // so arming again here would make every click a new comment.
+    setCommentMode(false);
   }
 
   /**
@@ -740,10 +783,10 @@ export function LocalWebViewerPanel({ api, params, workspaceId, ctx }: Props) {
    * review lands in the picker the user already knows — "Add to <agent>" when
    * a chat is running, "New chat — <agent>" otherwise.
    *
-   * The comments are **kept**, not cleared. The prompt is seeded rather than
-   * sent, so the user may still be editing it; dropping the list at this
-   * point would destroy the review if they changed their mind. Clearing is
-   * the explicit button next to it.
+   * The review is **cleared** once it has been handed over — the comments
+   * now live in the composer, and leaving the pins up invites sending the
+   * same notes twice. The text is seeded rather than sent, so nothing is
+   * lost: it is sitting in the chat tab, editable, until the user sends it.
    */
   async function sendReview() {
     if (comments.length === 0) return;
@@ -764,6 +807,9 @@ export function LocalWebViewerPanel({ api, params, workspaceId, ctx }: Props) {
       workspaceId,
       iframe,
     );
+    writeComments([]);
+    runtime("clear()");
+    setCommentMode(false);
   }
 
   function marqueePoint(clientX: number, clientY: number) {
@@ -921,13 +967,12 @@ export function LocalWebViewerPanel({ api, params, workspaceId, ctx }: Props) {
             </Tooltip>
             <Tooltip
               content={
-                picking ? "Click an element… (Esc to cancel)" : "Comment on an element"
+                commentMode ? "Click anything to comment (Esc to stop)" : "Comment on the page"
               }
             >
               <button
-                className={`lwv-btn${picking ? " lwv-btn-active" : ""}`}
-                onClick={() => void startComment()}
-                disabled={picking}
+                className={`lwv-btn${commentMode ? " lwv-btn-active" : ""}`}
+                onClick={() => void toggleCommentMode()}
               >
                 <ChatCircleDots weight="bold" size={13} />
                 {comments.length > 0 && (
@@ -995,64 +1040,6 @@ export function LocalWebViewerPanel({ api, params, workspaceId, ctx }: Props) {
             </button>
           </div>
         )}
-        {pendingNote && (
-          // Positioned in the host over the frame, because the panel cannot
-          // inject UI into a cross-origin document. Clamped to the panel so
-          // an element near the right or bottom edge can't push it off.
-          <div
-            className="lwv-note"
-            style={{
-              left: Math.max(
-                8,
-                Math.min(
-                  pendingNote.at.x,
-                  (iframeRef.current?.clientWidth ?? 400) - 272,
-                ),
-              ),
-              top: Math.min(
-                pendingNote.at.y,
-                (iframeRef.current?.clientHeight ?? 400) - 136,
-              ),
-            }}
-          >
-            <div className="lwv-note-target">
-              {shortSelector(pendingNote.selector)}
-            </div>
-            <textarea
-              ref={noteInputRef}
-              className="lwv-note-input"
-              value={noteDraft}
-              placeholder="What should change here?"
-              onChange={(e) => setNoteDraft(e.target.value)}
-              onKeyDown={(e) => {
-                // Enter saves; Shift+Enter is a newline. Escape abandons —
-                // matching the pick mode the user just came out of.
-                if (e.key === "Enter" && !e.shiftKey) {
-                  e.preventDefault();
-                  saveNote();
-                } else if (e.key === "Escape") {
-                  e.preventDefault();
-                  setPendingNote(null);
-                }
-              }}
-            />
-            <div className="lwv-note-actions">
-              <button
-                className="lwv-note-cancel"
-                onClick={() => setPendingNote(null)}
-              >
-                Cancel
-              </button>
-              <button
-                className="lwv-note-save"
-                onClick={saveNote}
-                disabled={!noteDraft.trim()}
-              >
-                Add
-              </button>
-            </div>
-          </div>
-        )}
       </div>
       {railOpen && (
         <div className="lwv-rail">
@@ -1064,7 +1051,10 @@ export function LocalWebViewerPanel({ api, params, workspaceId, ctx }: Props) {
               <Tooltip content="Clear all">
                 <button
                   className="lwv-rail-clear"
-                  onClick={() => writeComments([])}
+                  onClick={() => {
+                    writeComments([]);
+                    runtime("clear()");
+                  }}
                 >
                   <Trash weight="bold" size={12} />
                 </button>
@@ -1078,11 +1068,25 @@ export function LocalWebViewerPanel({ api, params, workspaceId, ctx }: Props) {
               </p>
             )}
             {comments.map((c, i) => (
-              <div className="lwv-rail-item" key={c.id}>
+              <div
+                className={`lwv-rail-item${hotId === c.id ? " lwv-rail-hot" : ""}`}
+                key={c.id}
+                // Hovering either end lights up both, so you can see which
+                // pin a comment belongs to without clicking anything.
+                onMouseEnter={() => {
+                  setHotId(c.id);
+                  runtime(`hot(${JSON.stringify(c.id)})`);
+                }}
+                onMouseLeave={() => {
+                  setHotId(null);
+                  runtime("hot(null)");
+                }}
+                onClick={() => runtime(`open(${JSON.stringify(c.id)})`)}
+              >
                 <div className="lwv-rail-n">{i + 1}</div>
                 <div className="lwv-rail-body">
                   <p className="lwv-rail-text">{c.comment}</p>
-                  <p className="lwv-rail-sel">{shortSelector(c.selector)}</p>
+                  <p className="lwv-rail-sel">{shortSelector(c.anchor.selector)}</p>
                   {c.text && (
                     <p className="lwv-rail-snip">“{previewText(c.text, 48)}”</p>
                   )}
@@ -1090,9 +1094,11 @@ export function LocalWebViewerPanel({ api, params, workspaceId, ctx }: Props) {
                 <Tooltip content="Delete">
                   <button
                     className="lwv-rail-del"
-                    onClick={() =>
-                      writeComments(comments.filter((x) => x.id !== c.id))
-                    }
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      writeComments(comments.filter((x) => x.id !== c.id));
+                      runtime(`remove(${JSON.stringify(c.id)})`);
+                    }}
                   >
                     <Trash weight="bold" size={11} />
                   </button>
