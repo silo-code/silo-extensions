@@ -115,6 +115,32 @@ else document.addEventListener("DOMContentLoaded", attach);
 // nothing and stops a pin sitting where its element used to be.
 window.addEventListener("load", placeAll);
 
+// A page that builds itself after load — fetches its data, renders, or
+// switches its own tabs — would otherwise leave pins permanently hidden,
+// because their elements did not exist at the moment we measured. This is
+// the common case, not an edge one: the first thing this was used on
+// renders everything from a fetch. Coalesced to one pass per frame so a
+// chatty page cannot turn this into a layout loop.
+var pending = false;
+var observer = new MutationObserver(function (records) {
+  // Ignore our own writes. Placing a pin sets its style, which is itself a
+  // mutation — without this the observer re-triggers on every frame it
+  // caused, and the page pays for a layout pass forever.
+  var ours = true;
+  for (var i = 0; i < records.length; i++) {
+    if (!layer.contains(records[i].target)) { ours = false; break; }
+  }
+  if (ours || pending) return;
+  pending = true;
+  requestAnimationFrame(function () { pending = false; placeAll(); });
+});
+observer.observe(document.documentElement, {
+  childList: true,
+  subtree: true,
+  attributes: true,
+  attributeFilter: ["hidden", "style", "class"],
+});
+
 var hint = null;
 
 // The outline that shows which element a comment is (or would be) about.
@@ -183,8 +209,13 @@ function place(pin) {
   // An element that has gone (a route change, a re-render) leaves its pin
   // in the panel but takes it off the page — better than stranding it at 0,0.
   if (!el) { pin.el.style.display = "none"; return; }
-  pin.el.style.display = "";
   var r = el.getBoundingClientRect();
+  // Present but not rendered — inside a tab panel the page is hiding, or
+  // not laid out yet. Pinning it would stack the pin at the document's
+  // top-left corner, which looks like a bug; hiding it means the pin
+  // reappears the moment its element does.
+  if (r.width === 0 && r.height === 0) { pin.el.style.display = "none"; return; }
+  pin.el.style.display = "";
   var x = window.scrollX + r.left + r.width * pin.anchor.x;
   var y = window.scrollY + r.top + r.height * pin.anchor.y;
   pin.el.style.left = x + "px";
@@ -400,6 +431,7 @@ var api = {
     window.removeEventListener("scroll", placeAll, true);
     window.removeEventListener("resize", placeAll);
     window.removeEventListener("load", placeAll);
+    observer.disconnect();
     layer.remove(); style.remove();
   },
 };
