@@ -96,11 +96,24 @@ style.textContent = [
   'font:12px ui-sans-serif,system-ui,sans-serif;box-shadow:0 4px 16px rgb(0 0 0/.4);pointer-events:none}',
   '@media (prefers-reduced-motion:reduce){.__sr-pin,.__sr-bub{transition:none}}',
 ].join("");
-document.head.appendChild(style);
-
 var layer = document.createElement("div");
 layer.style.cssText = "position:absolute;left:0;top:0;width:0;height:0;z-index:2147483600";
-document.body.appendChild(layer);
+
+// The panel re-injects on every fresh document, and the first navigation
+// event can arrive before <body> exists — frameworks call replaceState
+// while booting. Appending blind would throw and leave the page with no
+// pins at all, so attach when there is something to attach to, and
+// re-measure once the document has finished arriving.
+function attach() {
+  (document.head || document.documentElement).appendChild(style);
+  (document.body || document.documentElement).appendChild(layer);
+  placeAll();
+}
+if (document.body) attach();
+else document.addEventListener("DOMContentLoaded", attach);
+// Late images and webfonts move things; one more pass at load costs
+// nothing and stops a pin sitting where its element used to be.
+window.addEventListener("load", placeAll);
 
 var hint = null;
 
@@ -386,6 +399,7 @@ var api = {
     document.removeEventListener("mousemove", onArmedMove, true);
     window.removeEventListener("scroll", placeAll, true);
     window.removeEventListener("resize", placeAll);
+    window.removeEventListener("load", placeAll);
     layer.remove(); style.remove();
   },
 };

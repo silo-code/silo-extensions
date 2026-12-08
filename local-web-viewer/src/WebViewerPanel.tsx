@@ -264,6 +264,8 @@ export function LocalWebViewerPanel({ api, params, workspaceId, ctx }: Props) {
   // would otherwise close over the first render's empty list.
   const commentsRef = useRef(comments);
   commentsRef.current = comments;
+  const commentModeRef = useRef(commentMode);
+  commentModeRef.current = commentMode;
   // Open whenever there is something in it, so a comment visibly lands
   // somewhere rather than vanishing into a counter.
   const railOpen = comments.length > 0 || commentMode;
@@ -417,6 +419,18 @@ export function LocalWebViewerPanel({ api, params, workspaceId, ctx }: Props) {
       // document (our iframe.src assignment always creates one).
       const isOwnNav = e.newDocument && pendingOwnNavRef.current;
       if (e.newDocument) pendingOwnNavRef.current = false;
+
+      // A fresh document has no runtime and no pins — put them back. Only
+      // when there is something to show: a viewer being used for reading
+      // should not carry the overlay. Failures are swallowed deliberately
+      // (see injectRuntime) rather than warning on every page load.
+      if (e.newDocument && (commentsRef.current.length > 0 || commentModeRef.current)) {
+        void injectRuntime(frame)
+          .then(() => {
+            if (commentModeRef.current) runtime("arm(true)");
+          })
+          .catch(() => {});
+      }
 
       // All stack decisions live inside the updater: events can arrive
       // closer together than a render flush, so anything read outside prev
@@ -708,25 +722,39 @@ export function LocalWebViewerPanel({ api, params, workspaceId, ctx }: Props) {
       return;
     }
     try {
-      await frame.exec(reviewRuntimeSource(accentColor()));
-      // Re-place any comments the page doesn't know about yet (a reload, or
-      // a review carried across a restart).
-      for (const [i, c] of commentsRef.current.entries()) {
-        await frame.exec(
-          `${RUNTIME_GLOBAL}.restore(${JSON.stringify({
-            id: c.id,
-            n: i + 1,
-            anchor: c.anchor,
-            comment: c.comment,
-          })})`,
-        );
-      }
+      await injectRuntime(frame);
       runtime("arm(true)");
     } catch {
       setCommentMode(false);
       ctx.ui.notify(
         "warn",
         "This page won't allow the comment overlay (its CSP blocks injected script).",
+      );
+    }
+  }
+
+  /**
+   * Put the runtime into the page and re-place every comment's pin.
+   *
+   * Needed on every fresh document, not just when comment mode is switched
+   * on: the pins live in the page, so anything that reloads it — a
+   * navigation, or this panel remounting when you leave the tab and come
+   * back — takes them with it. The comments themselves survive in the
+   * panel's params, which is why the rail stayed right while the page went
+   * blank. Throws so the toggle can report a CSP refusal; the navigation
+   * path swallows it, since a page that cannot take the overlay should not
+   * nag on every load.
+   */
+  async function injectRuntime(frame: WebFrame) {
+    await frame.exec(reviewRuntimeSource(accentColor()));
+    for (const [i, c] of commentsRef.current.entries()) {
+      await frame.exec(
+        `${RUNTIME_GLOBAL}.restore(${JSON.stringify({
+          id: c.id,
+          n: i + 1,
+          anchor: c.anchor,
+          comment: c.comment,
+        })})`,
       );
     }
   }
