@@ -29,6 +29,7 @@ import {
 import {
   commentsPrompt,
   parseReviewMessage,
+  type ReviewOrigin,
   reviewChatLabel,
   type ReviewComment,
   type ReviewMessage,
@@ -808,6 +809,17 @@ export function LocalWebViewerPanel({ api, params, workspaceId, onScreen, ctx }:
     }
   }
 
+  /** Which workspace this viewer lives in, for the prompt's header. The
+   *  folder is the point: an agent handed `localhost:9205` cannot tell
+   *  which checkout serves it. */
+  function reviewOrigin(): ReviewOrigin | undefined {
+    const ws = ctx.workspaces
+      .getState()
+      .all.find((w) => w.id === workspaceId);
+    if (!ws) return undefined;
+    return { workspace: ws.name, folder: ws.folder };
+  }
+
   /** The accent the pins and cursor are drawn in, read off the live theme so
    *  the overlay matches the app rather than hard-coding a colour. */
   function accentColor(): string {
@@ -879,7 +891,7 @@ export function LocalWebViewerPanel({ api, params, workspaceId, onScreen, ctx }:
       {
         kind: "chat",
         label: reviewChatLabel(comments),
-        prompt: commentsPrompt(comments),
+        prompt: commentsPrompt(comments, reviewOrigin()),
         // Anchor the picker near the rail's button rather than the stale
         // host cursor — same problem the badges had.
         ...(rect
@@ -900,7 +912,9 @@ export function LocalWebViewerPanel({ api, params, workspaceId, onScreen, ctx }:
   async function copyReview() {
     if (comments.length === 0) return;
     try {
-      await navigator.clipboard.writeText(commentsPrompt(comments));
+      await navigator.clipboard.writeText(
+        commentsPrompt(comments, reviewOrigin()),
+      );
       setCopied(true);
       // Confirm in place rather than with a toast: the button is right
       // under the user's eye, and a toast for a copy is noise.

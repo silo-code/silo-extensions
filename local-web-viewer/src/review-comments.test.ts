@@ -90,6 +90,22 @@ describe("commentsPrompt", () => {
     expect(out).toContain("3 review comments");
   });
 
+  it("names the workspace and folder when given an origin", () => {
+    // The point is the folder: an agent handed localhost:3000 cannot tell
+    // which checkout serves it.
+    const out = commentsPrompt([comment()], {
+      workspace: "xerro-edit",
+      folder: "/Users/dweaver/Projects/ai/xerro-agent/projects/xerro-edit",
+    });
+    expect(out).toContain(
+      "Silo workspace: xerro-edit — /Users/dweaver/Projects/ai/xerro-agent/projects/xerro-edit",
+    );
+  });
+
+  it("omits the workspace line when there is no origin", () => {
+    expect(commentsPrompt([comment()])).not.toContain("Silo workspace");
+  });
+
   it("ends with a blank line so the caret lands below the context", () => {
     expect(commentsPrompt([comment()]).endsWith("\n\n")).toBe(true);
   });

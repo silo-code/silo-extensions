@@ -54,6 +54,23 @@ export function previewText(text: string, max = 60): string {
 }
 
 /**
+ * Where the review was taken — the workspace the viewer sits in.
+ *
+ * Deliberately not a panel or tab id. Nothing an agent can reach acts on
+ * one: `DockPanelApi` exposes no id, and the Control API it could call
+ * through the `silo` CLI offers only `status`, `ws list` and `agent run`.
+ * An id would be a string the agent can read and never use. The folder is
+ * the opposite — `localhost:9205` says nothing about which checkout serves
+ * it, and that is exactly what an agent needs to find the source.
+ */
+export interface ReviewOrigin {
+  /** The workspace's name, as the user sees it in Silo. */
+  readonly workspace: string;
+  /** Its primary folder — the checkout the page is almost certainly from. */
+  readonly folder: string;
+}
+
+/**
  * Turn the accumulated comments into one prompt.
  *
  * Grouped by page, because a review session can wander across routes and an
@@ -64,7 +81,10 @@ export function previewText(text: string, max = 60): string {
  * Ends with a blank line so the composer leaves the caret below the context
  * and whatever the user adds reads as their closing instruction.
  */
-export function commentsPrompt(comments: readonly ReviewComment[]): string {
+export function commentsPrompt(
+  comments: readonly ReviewComment[],
+  origin?: ReviewOrigin,
+): string {
   if (comments.length === 0) return "";
 
   const byUrl = new Map<string, ReviewComment[]>();
@@ -79,6 +99,10 @@ export function commentsPrompt(comments: readonly ReviewComment[]): string {
       ? "1 review comment from the page I'm looking at:"
       : `${comments.length} review comments from the page I'm looking at:`,
   ];
+
+  if (origin) {
+    lines.push(`Silo workspace: ${origin.workspace} — ${origin.folder}`);
+  }
 
   for (const [url, group] of byUrl) {
     const v = group[0]!.viewport;
