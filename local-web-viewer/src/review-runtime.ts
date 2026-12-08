@@ -84,6 +84,13 @@ style.textContent = [
   '.__sr-row button{font:inherit;font-size:12px;padding:4px 10px;border-radius:5px;cursor:pointer;',
   'border:1px solid #2a3443;background:transparent;color:#eaeef5}',
   '.__sr-row button.__sr-go{background:' + ACCENT + ';border-color:' + ACCENT + ';color:#fff;font-weight:500}',
+  // The element a comment is about, outlined. An outline rather than a
+  // border so it never takes layout space or nudges the page, and
+  // pointer-events:none so it can sit over the thing it is describing.
+  '.__sr-box{position:absolute;z-index:2147483599;pointer-events:none;border-radius:2px;',
+  'outline:2px solid ' + ACCENT + ';outline-offset:1px;background:' + ACCENT + '14;',
+  'transition:opacity 120ms ease}',
+  '.__sr-box[hidden]{display:none}',
   '.__sr-hint{position:fixed;left:50%;bottom:18px;transform:translateX(-50%);z-index:2147483602;',
   'background:#1b2430;color:#eaeef5;border-radius:999px;padding:6px 14px;',
   'font:12px ui-sans-serif,system-ui,sans-serif;box-shadow:0 4px 16px rgb(0 0 0/.4);pointer-events:none}',
@@ -96,6 +103,45 @@ layer.style.cssText = "position:absolute;left:0;top:0;width:0;height:0;z-index:2
 document.body.appendChild(layer);
 
 var hint = null;
+
+// The outline that shows which element a comment is (or would be) about.
+// One box reused for every purpose — while arming, hovering a pin, or
+// hovering a row in the rail — because only one can ever be meaningful.
+var box = document.createElement("div");
+box.className = "__sr-box";
+box.hidden = true;
+layer.appendChild(box);
+var boxEl = null;
+
+function showBox(el) {
+  if (!el || el.nodeType !== 1 || el === document.body || el === document.documentElement) {
+    return hideBox();
+  }
+  boxEl = el;
+  var r = el.getBoundingClientRect();
+  box.style.left = (window.scrollX + r.left) + "px";
+  box.style.top = (window.scrollY + r.top) + "px";
+  box.style.width = r.width + "px";
+  box.style.height = r.height + "px";
+  box.hidden = false;
+}
+
+function hideBox() {
+  boxEl = null;
+  box.hidden = true;
+}
+
+/** Re-measure the outline where it is already showing — scroll, resize. */
+function placeBox() {
+  if (!boxEl || box.hidden) return;
+  if (!boxEl.isConnected) return hideBox();
+  showBox(boxEl);
+}
+
+/** The element a pin is about, or null when it has gone from the page. */
+function elementFor(pin) {
+  try { return document.querySelector(pin.anchor.selector); } catch (e) { return null; }
+}
 
 function post(params) {
   try { window.open(${JSON.stringify(REVIEW_SCHEME)} + "?" + params); } catch (e) {}
@@ -133,7 +179,10 @@ function place(pin) {
   if (pin.bubble) { pin.bubble.style.left = (x + 14) + "px"; pin.bubble.style.top = (y + 10) + "px"; }
 }
 
-function placeAll() { Object.keys(pins).forEach(function (id) { place(pins[id]); }); }
+function placeAll() {
+  Object.keys(pins).forEach(function (id) { place(pins[id]); });
+  placeBox();
+}
 window.addEventListener("scroll", placeAll, true);
 window.addEventListener("resize", placeAll);
 
@@ -141,7 +190,7 @@ function closeBubble(id) {
   var pin = pins[id];
   if (!pin || !pin.bubble) return;
   pin.bubble.hidden = true;
-  if (openId === id) openId = null;
+  if (openId === id) { openId = null; hideBox(); }
 }
 
 function makeBubble(pin, draft) {
@@ -219,8 +268,14 @@ function addPin(id, n, anchor, label, comment) {
     e.preventDefault(); e.stopPropagation();
     api.open(openId === id ? null : id);
   };
-  el.onmouseenter = function () { post("id=" + encodeURIComponent(id) + "&kind=enter"); };
-  el.onmouseleave = function () { post("id=" + encodeURIComponent(id) + "&kind=leave"); };
+  el.onmouseenter = function () {
+    if (!armed) showBox(elementFor(pins[id]));
+    post("id=" + encodeURIComponent(id) + "&kind=enter");
+  };
+  el.onmouseleave = function () {
+    if (!armed) hideBox();
+    post("id=" + encodeURIComponent(id) + "&kind=leave");
+  };
   layer.appendChild(el);
   var pin = { id: id, n: n, anchor: anchor, el: el, bubble: null, comment: comment || "", label: label || "" };
   pins[id] = pin;
@@ -244,11 +299,25 @@ function onArmedClick(e) {
   var n = Object.keys(pins).length + 1;
   var label = (el.textContent || "").replace(/\\s+/g, " ").trim().slice(0, 200);
   var pin = addPin(id, n, anchor, label, "");
+  // Keep the outline on the element being commented on while the bubble is
+  // open — it is the subject of what you are about to write.
+  showBox(el);
   makeBubble(pin, true);
   api.arm(false);
   api.open(id, true);
 }
 document.addEventListener("click", onArmedClick, true);
+
+// Arming turns the page into a target, so show what each click would
+// capture. This is the comment's context, not decoration: the outlined
+// element is exactly the one whose selector and text go to the agent.
+function onArmedMove(e) {
+  if (!armed) return;
+  var t = e.target;
+  if (t && t.closest && t.closest(".__sr-pin,.__sr-bub")) return hideBox();
+  showBox(t);
+}
+document.addEventListener("mousemove", onArmedMove, true);
 
 var api = {
   // Put a pin back that the panel already knows about — a reload, or a
@@ -266,6 +335,7 @@ var api = {
       hint.textContent = "Click anything to comment · Esc to stop";
       document.body.appendChild(hint);
     } else if (!armed && hint) { hint.remove(); hint = null; }
+    if (!armed) hideBox();
   },
   open: function (id, editing) {
     Object.keys(pins).forEach(function (k) { if (k !== id) closeBubble(k); });
@@ -277,11 +347,16 @@ var api = {
     place(pin);
     pin.bubble.hidden = false;
     openId = id;
+    showBox(elementFor(pin));
   },
+  // Driven from the rail: light the pin *and* outline the element it is
+  // about, so hovering a row in the panel shows you the thing on the page.
   hot: function (id) {
     Object.keys(pins).forEach(function (k) {
       pins[k].el.classList.toggle("__sr-hot", k === id);
     });
+    if (id && pins[id]) showBox(elementFor(pins[id]));
+    else hideBox();
   },
   remove: function (id) {
     var pin = pins[id];
@@ -308,6 +383,7 @@ var api = {
     api.clear();
     api.arm(false);
     document.removeEventListener("click", onArmedClick, true);
+    document.removeEventListener("mousemove", onArmedMove, true);
     window.removeEventListener("scroll", placeAll, true);
     window.removeEventListener("resize", placeAll);
     layer.remove(); style.remove();

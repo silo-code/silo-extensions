@@ -234,7 +234,7 @@ const STYLES = `
   padding: 6px;
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 1px;
 }
 
 .lwv-rail-empty {
@@ -243,35 +243,30 @@ const STYLES = `
   color: var(--silo-color-text-lo);
 }
 
+/* No border: the rows are a list, not a stack of cards, and an outline on
+   each one fights the numbers for attention. Separation comes from the gap
+   and, when a row matters, from its background. */
 .lwv-rail-item {
   position: relative;
   display: flex;
-  gap: 7px;
-  padding: 7px 7px 7px 9px;
-  border: 1px solid var(--silo-color-border);
+  gap: 8px;
+  padding: 6px 7px 6px 9px;
+  border: 0;
   border-radius: var(--silo-radius-sm);
-  background: var(--silo-color-bg-raised);
+  background: transparent;
   cursor: pointer;
-  transition:
-    border-color 120ms ease,
-    background 120ms ease;
+  transition: background 120ms ease;
 }
 
-/* Hover and selection are different states and read differently: hover is
-   a light lift that follows the pointer, selection is a persistent accent
-   rail down the left edge, so a chosen row stays obvious once the pointer
-   has moved back over the page. */
-.lwv-rail-item:hover {
-  border-color: var(--silo-color-border-strong);
+/* Hover and selection read differently: hover is a wash that follows the
+   pointer, selection adds a persistent accent rule down the left edge, so
+   the row you picked stays obvious once the pointer is back on the page. */
+.lwv-rail-item:hover,
+.lwv-rail-item.lwv-rail-hot {
   background: var(--silo-color-bg-hover);
 }
 
-.lwv-rail-item.lwv-rail-hot {
-  border-color: var(--silo-color-accent);
-}
-
 .lwv-rail-item.lwv-rail-sel-on {
-  border-color: var(--silo-color-accent);
   background: var(--silo-color-bg-hover);
 }
 
@@ -289,6 +284,8 @@ const STYLES = `
 /* The delete button stays out of the way until the row is engaged with —
    it is the one destructive control in a list you are scanning. */
 .lwv-rail-del {
+  flex: none;
+  align-self: flex-start;
   opacity: 0;
   transition: opacity 120ms ease;
 }
@@ -311,32 +308,23 @@ const STYLES = `
 
 .lwv-rail-n {
   flex: none;
+  min-width: 11px;
   font-size: var(--silo-font-size-sm);
+  line-height: 1.45;
   font-weight: 600;
   font-variant-numeric: tabular-nums;
+  text-align: right;
   color: var(--silo-color-text-lo);
-}
-
-.lwv-rail-body {
-  flex: 1 1 auto;
-  min-width: 0;
 }
 
 .lwv-rail-text {
+  flex: 1 1 auto;
+  min-width: 0;
   margin: 0;
   font-size: var(--silo-font-size-sm);
+  line-height: 1.45;
   color: var(--silo-color-text);
   overflow-wrap: anywhere;
-}
-
-.lwv-rail-sel,
-.lwv-rail-snip {
-  margin: 3px 0 0;
-  font-size: var(--silo-font-size-sm);
-  color: var(--silo-color-text-lo);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
 }
 
 /* Pinned beneath the list, which is why it carries its own top border:

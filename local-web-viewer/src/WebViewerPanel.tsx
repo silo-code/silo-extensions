@@ -29,9 +29,7 @@ import {
 import {
   commentsPrompt,
   parseReviewMessage,
-  previewText,
   reviewChatLabel,
-  shortSelector,
   type ReviewComment,
   type ReviewMessage,
 } from "./review-comments";
@@ -1115,13 +1113,11 @@ export function LocalWebViewerPanel({ api, params, workspaceId, ctx }: Props) {
                 }}
               >
                 <div className="lwv-rail-n">{i + 1}</div>
-                <div className="lwv-rail-body">
-                  <p className="lwv-rail-text">{c.comment}</p>
-                  <p className="lwv-rail-sel">{shortSelector(c.anchor.selector)}</p>
-                  {c.text && (
-                    <p className="lwv-rail-snip">“{previewText(c.text, 48)}”</p>
-                  )}
-                </div>
+                {/* Number and the user's own words, nothing else. The
+                    selector and element text are still carried on the
+                    comment and still go to the agent — they are evidence
+                    for the agent, not something to read while reviewing. */}
+                <p className="lwv-rail-text">{c.comment}</p>
                 <Tooltip content="Delete">
                   <button
                     className="lwv-rail-del"
