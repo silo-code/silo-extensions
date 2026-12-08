@@ -191,7 +191,7 @@ const STYLES = `
   flex-direction: column;
   min-height: 0;
   border-left: 1px solid var(--silo-color-border);
-  background: var(--silo-color-bg);
+  background: var(--silo-color-toolbar-bg);
 }
 
 .lwv-rail-head {
@@ -223,8 +223,12 @@ const STYLES = `
   background: var(--silo-color-bg-raised);
 }
 
+/* Sized to content, not to the rail: the list takes only the height its
+   comments need, so the buttons sit directly beneath the last one instead
+   of being pushed to the bottom of an empty rail. It still shrinks and
+   scrolls once the comments outgrow the space, and the footer stays put. */
 .lwv-rail-list {
-  flex: 1 1 auto;
+  flex: 0 1 auto;
   min-height: 0;
   overflow-y: auto;
   padding: 6px;
@@ -240,12 +244,69 @@ const STYLES = `
 }
 
 .lwv-rail-item {
+  position: relative;
   display: flex;
   gap: 7px;
-  padding: 7px;
+  padding: 7px 7px 7px 9px;
   border: 1px solid var(--silo-color-border);
   border-radius: var(--silo-radius-sm);
   background: var(--silo-color-bg-raised);
+  cursor: pointer;
+  transition:
+    border-color 120ms ease,
+    background 120ms ease;
+}
+
+/* Hover and selection are different states and read differently: hover is
+   a light lift that follows the pointer, selection is a persistent accent
+   rail down the left edge, so a chosen row stays obvious once the pointer
+   has moved back over the page. */
+.lwv-rail-item:hover {
+  border-color: var(--silo-color-border-strong);
+  background: var(--silo-color-bg-hover);
+}
+
+.lwv-rail-item.lwv-rail-hot {
+  border-color: var(--silo-color-accent);
+}
+
+.lwv-rail-item.lwv-rail-sel-on {
+  border-color: var(--silo-color-accent);
+  background: var(--silo-color-bg-hover);
+}
+
+.lwv-rail-item.lwv-rail-sel-on::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 6px;
+  bottom: 6px;
+  width: 2px;
+  border-radius: 0 2px 2px 0;
+  background: var(--silo-color-accent);
+}
+
+/* The delete button stays out of the way until the row is engaged with —
+   it is the one destructive control in a list you are scanning. */
+.lwv-rail-del {
+  opacity: 0;
+  transition: opacity 120ms ease;
+}
+
+.lwv-rail-item:hover .lwv-rail-del,
+.lwv-rail-item:focus-within .lwv-rail-del {
+  opacity: 1;
+}
+
+@media (hover: none) {
+  .lwv-rail-del {
+    opacity: 1;
+  }
+}
+
+.lwv-rail-item.lwv-rail-sel-on .lwv-rail-n,
+.lwv-rail-item.lwv-rail-hot .lwv-rail-n {
+  color: var(--silo-color-accent);
 }
 
 .lwv-rail-n {
@@ -278,26 +339,67 @@ const STYLES = `
   text-overflow: ellipsis;
 }
 
-.lwv-rail-send {
+/* Pinned beneath the list, which is why it carries its own top border:
+   once the comments scroll, the rule is what separates them from the
+   controls. */
+.lwv-rail-foot {
   flex: none;
+  display: flex;
+  gap: 6px;
+  padding: 6px;
+  border-top: 1px solid var(--silo-color-border);
+}
+
+.lwv-rail-copy,
+.lwv-rail-send {
   display: flex;
   align-items: center;
   justify-content: center;
   gap: 6px;
-  margin: 6px;
   padding: 7px;
   font: inherit;
   font-size: var(--silo-font-size-sm);
   font-weight: 500;
-  color: var(--silo-color-bg);
-  background: var(--silo-color-accent);
-  border: 0;
   border-radius: var(--silo-radius-sm);
   cursor: pointer;
+  transition:
+    background 120ms ease,
+    border-color 120ms ease,
+    color 120ms ease;
 }
 
+.lwv-rail-copy {
+  flex: none;
+  padding: 7px 10px;
+  color: var(--silo-color-text);
+  background: transparent;
+  border: 1px solid var(--silo-color-border);
+}
+
+.lwv-rail-copy:hover:not(:disabled) {
+  border-color: var(--silo-color-border-strong);
+  background: var(--silo-color-bg-hover);
+}
+
+.lwv-rail-send {
+  flex: 1 1 auto;
+  color: #fff;
+  background: var(--silo-color-accent);
+  border: 1px solid var(--silo-color-accent);
+}
+
+/* The accent is already the brightest thing in the rail, so hover can't go
+   brighter without glaring. Darkening it keeps the button solid and reads
+   as a press — the previous version had no hover rule at all, which let the
+   generic button hover wash it out. */
+.lwv-rail-send:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--silo-color-accent) 82%, black);
+  border-color: color-mix(in srgb, var(--silo-color-accent) 82%, black);
+}
+
+.lwv-rail-copy:disabled,
 .lwv-rail-send:disabled {
-  opacity: 0.5;
+  opacity: 0.45;
   cursor: default;
 }
 

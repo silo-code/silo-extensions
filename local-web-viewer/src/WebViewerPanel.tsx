@@ -9,6 +9,8 @@ import {
   Camera,
   ChatCircleDots,
   Cursor,
+  Check,
+  Copy,
   PaperPlaneTilt,
   ProhibitInset,
   Trash,
@@ -255,6 +257,11 @@ export function LocalWebViewerPanel({ api, params, workspaceId, ctx }: Props) {
   /** Pin the pointer is over, on either side — the rail and the page
    *  highlight together whichever end you are hovering. */
   const [hotId, setHotId] = useState<string | null>(null);
+  /** The row last clicked. Distinct from `hotId`: hover is transient and
+   *  follows the pointer, selection persists so you can read a long comment
+   *  in the rail while looking at its pin on the page. */
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [copied, setCopied] = useState(false);
   // Read by the onNewWindow handler, which is wired once per connect and
   // would otherwise close over the first render's empty list.
   const commentsRef = useRef(comments);
@@ -810,6 +817,22 @@ export function LocalWebViewerPanel({ api, params, workspaceId, ctx }: Props) {
     writeComments([]);
     runtime("clear()");
     setCommentMode(false);
+    setSelectedId(null);
+  }
+
+  /** Put the same text on the clipboard instead of handing it to an agent —
+   *  for pasting into a PR, an issue, or an agent running elsewhere. */
+  async function copyReview() {
+    if (comments.length === 0) return;
+    try {
+      await navigator.clipboard.writeText(commentsPrompt(comments));
+      setCopied(true);
+      // Confirm in place rather than with a toast: the button is right
+      // under the user's eye, and a toast for a copy is noise.
+      setTimeout(() => setCopied(false), 1400);
+    } catch {
+      ctx.ui.notify("error", "Couldn't copy the review.");
+    }
   }
 
   function marqueePoint(clientX: number, clientY: number) {
@@ -1054,6 +1077,7 @@ export function LocalWebViewerPanel({ api, params, workspaceId, ctx }: Props) {
                   onClick={() => {
                     writeComments([]);
                     runtime("clear()");
+                    setSelectedId(null);
                   }}
                 >
                   <Trash weight="bold" size={12} />
@@ -1069,7 +1093,11 @@ export function LocalWebViewerPanel({ api, params, workspaceId, ctx }: Props) {
             )}
             {comments.map((c, i) => (
               <div
-                className={`lwv-rail-item${hotId === c.id ? " lwv-rail-hot" : ""}`}
+                className={
+                  "lwv-rail-item" +
+                  (hotId === c.id ? " lwv-rail-hot" : "") +
+                  (selectedId === c.id ? " lwv-rail-sel-on" : "")
+                }
                 key={c.id}
                 // Hovering either end lights up both, so you can see which
                 // pin a comment belongs to without clicking anything.
@@ -1081,7 +1109,10 @@ export function LocalWebViewerPanel({ api, params, workspaceId, ctx }: Props) {
                   setHotId(null);
                   runtime("hot(null)");
                 }}
-                onClick={() => runtime(`open(${JSON.stringify(c.id)})`)}
+                onClick={() => {
+                  setSelectedId(c.id);
+                  runtime(`open(${JSON.stringify(c.id)})`);
+                }}
               >
                 <div className="lwv-rail-n">{i + 1}</div>
                 <div className="lwv-rail-body">
@@ -1098,6 +1129,7 @@ export function LocalWebViewerPanel({ api, params, workspaceId, ctx }: Props) {
                       e.stopPropagation();
                       writeComments(comments.filter((x) => x.id !== c.id));
                       runtime(`remove(${JSON.stringify(c.id)})`);
+                      setSelectedId((cur) => (cur === c.id ? null : cur));
                     }}
                   >
                     <Trash weight="bold" size={11} />
@@ -1106,14 +1138,30 @@ export function LocalWebViewerPanel({ api, params, workspaceId, ctx }: Props) {
               </div>
             ))}
           </div>
-          <button
-            className="lwv-rail-send"
-            onClick={() => void sendReview()}
-            disabled={comments.length === 0}
-          >
-            <PaperPlaneTilt weight="bold" size={12} />
-            Send to an agent
-          </button>
+          <div className="lwv-rail-foot">
+            <Tooltip content="Copy the review as text">
+              <button
+                className="lwv-rail-copy"
+                onClick={() => void copyReview()}
+                disabled={comments.length === 0}
+              >
+                {copied ? (
+                  <Check weight="bold" size={12} />
+                ) : (
+                  <Copy weight="bold" size={12} />
+                )}
+                {copied ? "Copied" : "Copy"}
+              </button>
+            </Tooltip>
+            <button
+              className="lwv-rail-send"
+              onClick={() => void sendReview()}
+              disabled={comments.length === 0}
+            >
+              <PaperPlaneTilt weight="bold" size={12} />
+              Send to an agent
+            </button>
+          </div>
         </div>
       )}
       </div>
