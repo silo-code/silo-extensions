@@ -231,7 +231,7 @@ function blobToDataUrl(blob: Blob): Promise<string> {
 
 const DEFAULT_TITLE = "Web View";
 
-export function LocalWebViewerPanel({ api, params, workspaceId, ctx }: Props) {
+export function LocalWebViewerPanel({ api, params, workspaceId, onScreen, ctx }: Props) {
   const [historyState, setHistoryState] = useState<HistoryState>(() => initialHistoryState(params));
   const url = historyState.index >= 0 ? historyState.entries[historyState.index] : "";
   const canGoBack = historyState.index > 0;
@@ -270,6 +270,10 @@ export function LocalWebViewerPanel({ api, params, workspaceId, ctx }: Props) {
   // somewhere rather than vanishing into a counter.
   const railOpen = comments.length > 0 || commentMode;
 
+  const urlInputRef = useRef<HTMLInputElement>(null);
+  // Set when focus arrives from a pointer press, so the click that focused
+  // the field doesn't then collapse the selection to a caret.
+  const selectOnMouseUpRef = useRef(false);
   const iframeRef = useRef<HTMLIFrameElement>(null);
   const frameRef = useRef<WebFrame | null>(null);
   const cameraButtonRef = useRef<HTMLButtonElement>(null);
@@ -316,6 +320,25 @@ export function LocalWebViewerPanel({ api, params, workspaceId, ctx }: Props) {
   // unmount — otherwise a navigation immediately followed by closing the
   // panel leaves a timer that fires after frame.dispose() has already run.
   const titleTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  // Coming on screen hands focus to the address bar with its contents
+  // selected, so the tab is immediately ready to be pointed somewhere else —
+  // the same thing a browser does with a new tab.
+  //
+  // Keyed to `onScreen` rather than mount: a dock panel mounts once, when
+  // its tab is created, and is never unmounted for being deselected. Mount
+  // would fire for a tab created in the background, and never again for the
+  // switches that actually matter.
+  useEffect(() => {
+    if (!onScreen) return;
+    // After the host has re-attached this panel's DOM; focusing a detached
+    // node does nothing.
+    const id = requestAnimationFrame(() => {
+      urlInputRef.current?.focus();
+      urlInputRef.current?.select();
+    });
+    return () => cancelAnimationFrame(id);
+  }, [onScreen]);
 
   // Persist on every history change — survives workspace switches and app
   // restarts. `url`/`title` kept in sync too for anything still reading them.
@@ -992,6 +1015,30 @@ export function LocalWebViewerPanel({ api, params, workspaceId, ctx }: Props) {
           </button>
         </Tooltip>
         <input
+          ref={urlInputRef}
+          onFocus={(e) => {
+            // Select on focus, not on every click: clicking a field that is
+            // already focused should place the caret, which is how an
+            // address bar behaves once you are working in it.
+            e.currentTarget.select();
+            selectOnMouseUpRef.current = true;
+          }}
+          onMouseDown={() => {
+            if (document.activeElement !== urlInputRef.current) {
+              selectOnMouseUpRef.current = true;
+            }
+          }}
+          onMouseUp={(e) => {
+            // The press that moved focus here also sets a caret, undoing the
+            // selection made in onFocus. Swallow that one mouseup only.
+            if (selectOnMouseUpRef.current) {
+              e.preventDefault();
+              selectOnMouseUpRef.current = false;
+            }
+          }}
+          onBlur={() => {
+            selectOnMouseUpRef.current = false;
+          }}
           className="lwv-url-input"
           type="text"
           value={addressBar}
@@ -1006,7 +1053,6 @@ export function LocalWebViewerPanel({ api, params, workspaceId, ctx }: Props) {
             }
             if (e.key === "Escape") setAddressBar(url);
           }}
-          onFocus={(e) => e.target.select()}
           placeholder="Enter a URL and press Enter"
           spellCheck={false}
           autoCapitalize="off"
